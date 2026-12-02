@@ -99,24 +99,92 @@ internal sealed class Picker : Form {
         }
         Invalidate();
     }
-    protected override void OnPaint(PaintEventArgs e) {
-        e.Graphics.DrawImageUnscaled(desktop,0,0);
-        using(var dim=new SolidBrush(Color.FromArgb(120,0,0,0)))e.Graphics.FillRectangle(dim,ClientRectangle);
-        if(Selection.Width>0 && Selection.Height>0){
-            e.Graphics.DrawImage(desktop,Selection,Selection,GraphicsUnit.Pixel);
-            using(var pen=new Pen(Color.DeepSkyBlue,2))e.Graphics.DrawRectangle(pen,Selection);
+    static readonly string[] ModeLabels={"Area","Window","Screen"};
+    static readonly int[] ModeWidths={40,60,55};
+
+    Rectangle ToolbarBounds(Point pointer) {
+        var monitor=Local(Screen.FromPoint(new Point(pointer.X+screen.X,pointer.Y+screen.Y)).Bounds);
+        if(monitor.IsEmpty)monitor=ClientRectangle;
+        return new Rectangle(monitor.X+(monitor.Width-268)/2,monitor.Y+68,268,34);
+    }
+
+    static void FillRounded(Graphics graphics, Rectangle bounds, int radius, Color color) {
+        int diameter=radius*2;
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath())
+        using(var brush=new SolidBrush(color)) {
+            path.AddArc(bounds.Left,bounds.Top,diameter,diameter,180,90);
+            path.AddArc(bounds.Right-diameter,bounds.Top,diameter,diameter,270,90);
+            path.AddArc(bounds.Right-diameter,bounds.Bottom-diameter,diameter,diameter,0,90);
+            path.AddArc(bounds.Left,bounds.Bottom-diameter,diameter,diameter,90,90);
+            path.CloseFigure();
+            graphics.FillPath(brush,path);
         }
-        var where=Local(Screen.FromPoint(Cursor.Position).Bounds);
-        var label=new Rectangle(where.X+14,where.Y+14,400,34);
-        e.Graphics.FillRectangle(Brushes.Black,label);
-        TextRenderer.DrawText(e.Graphics, "A: Area   W: Window   S: Screen   Esc: Cancel",Font,label,Color.White,TextFormatFlags.VerticalCenter);
+    }
+
+    Rectangle ModeBounds(Rectangle toolbar, int index) {
+        int left=toolbar.X+16;
+        for(int i=0;i<index;i++)left+=ModeWidths[i];
+        return new Rectangle(left,toolbar.Y+7,ModeWidths[index],20);
+    }
+
+    void ChangeMode(int value, Point pointer) {
+        mode=value;
+        Selection=Rectangle.Empty;
+        UpdateSelection(pointer);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        var graphics=e.Graphics;
+        graphics.DrawImageUnscaled(desktop,0,0);
+        using(var dim=new SolidBrush(Color.FromArgb(115,0,0,0)))graphics.FillRectangle(dim,ClientRectangle);
+        graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        if(Selection.Width>1 && Selection.Height>1){
+            graphics.DrawImage(desktop,Selection,Selection,GraphicsUnit.Pixel);
+            using(var pen=new Pen(Color.FromArgb(0,122,255),2))
+                graphics.DrawRectangle(pen,Selection.X+1,Selection.Y+1,Selection.Width-2,Selection.Height-2);
+            if(mode==0){
+                string size=String.Format("{0} × {1}",Selection.Width,Selection.Height);
+                var badge=new Rectangle(Selection.X,Math.Max(0,Selection.Y-24),size.Length*7+12,18);
+                FillRounded(graphics,badge,5,Color.FromArgb(179,0,0,0));
+                using(var digits=new Font("Consolas",11,FontStyle.Regular,GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(graphics,size,digits,badge,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            }
+        }
+        if(drag)return;
+        var toolbar=ToolbarBounds(PointToClient(Cursor.Position));
+        FillRounded(graphics,toolbar,12,Color.FromArgb(210,172,198,211));
+        FillRounded(graphics,new Rectangle(toolbar.X+16,toolbar.Y+7,155,20),5,Color.FromArgb(34,70,119,145));
+        using(var modeFont=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var hintFont=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel)){
+            var alignment=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding;
+            for(int i=0;i<ModeLabels.Length;i++){
+                var button=ModeBounds(toolbar,i);
+                if(i==mode)FillRounded(graphics,button,5,Color.FromArgb(39,81,101));
+                TextRenderer.DrawText(graphics,ModeLabels[i],modeFont,button,i==mode?Color.White:Color.FromArgb(15,35,47),alignment);
+            }
+            var hint=new Rectangle(toolbar.X+177,toolbar.Y,82,toolbar.Height);
+            TextRenderer.DrawText(graphics,"Esc — cancel",hintFont,hint,Color.FromArgb(26,45,56),alignment);
+        }
     }
     protected override void OnMouseDown(MouseEventArgs e){
         if(e.Button!=MouseButtons.Left)return;
+        var toolbar=ToolbarBounds(e.Location);
+        if(toolbar.Contains(e.Location)){
+            for(int i=0;i<ModeLabels.Length;i++){
+                if(ModeBounds(toolbar,i).Contains(e.Location)){
+                    ChangeMode(i,e.Location);
+                    break;
+                }
+            }
+            return;
+        }
         if(mode!=0){UpdateSelection(e.Location);if(Selection.Width>1){DialogResult=DialogResult.OK;Close();}return;}
         start=e.Location;drag=true;Capture=true;UpdateSelection(e.Location);
     }
-    protected override void OnMouseMove(MouseEventArgs e){UpdateSelection(e.Location);}
+    protected override void OnMouseMove(MouseEventArgs e){
+        Cursor=!drag && ToolbarBounds(e.Location).Contains(e.Location)?Cursors.Default:Cursors.Cross;
+        UpdateSelection(e.Location);
+    }
     protected override void OnMouseUp(MouseEventArgs e){
         if(e.Button!=MouseButtons.Left||!drag)return;
         UpdateSelection(e.Location);drag=false;Capture=false;
@@ -125,7 +193,8 @@ internal sealed class Picker : Form {
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
         if(key==Keys.Escape){DialogResult=DialogResult.Cancel;Close();return true;}
         if(key==Keys.A||key==Keys.W||key==Keys.S){
-            mode=key==Keys.A?0:key==Keys.W?1:2;Selection=Rectangle.Empty;UpdateSelection(PointToClient(Cursor.Position));return true;
+            if(!drag)ChangeMode(key==Keys.A?0:key==Keys.W?1:2,PointToClient(Cursor.Position));
+            return true;
         }
         return base.ProcessCmdKey(ref msg,key);
     }
