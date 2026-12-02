@@ -153,10 +153,33 @@ internal sealed class Annotation {
     internal Color Ink=Color.OrangeRed;
     internal float Stroke=5;
     internal int Number;
+    internal Annotation Original;
+    internal Rectangle Region(Bitmap image){
+        var a=Points[0];var b=Points[Points.Count-1];
+        return Rectangle.Intersect(new Rectangle(Point.Empty,image.Size),
+            Rectangle.FromLTRB((int)Math.Floor(Math.Min(a.X,b.X)),(int)Math.Floor(Math.Min(a.Y,b.Y)),
+                (int)Math.Ceiling(Math.Max(a.X,b.X)),(int)Math.Ceiling(Math.Max(a.Y,b.Y))));
+    }
     internal readonly List<PointF> Points=new List<PointF>();
-    internal void Draw(Graphics g){
+    internal void Draw(Graphics g,Bitmap source){
         if(Points.Count==0)return;
         var a=Points[0];var b=Points[Points.Count-1];
+        if(Tool=="Crop")return;
+        if(Tool=="Mosaic"){
+            var box=Region(source);
+            if(box.Width<2||box.Height<2)return;
+            const int tile=16;
+            using(var fill=new SolidBrush(Color.Black)){
+                for(int y=box.Top;y<box.Bottom;y+=tile){
+                    for(int x=box.Left;x<box.Right;x+=tile){
+                        int w=Math.Min(tile,box.Right-x),h=Math.Min(tile,box.Bottom-y);
+                        fill.Color=Color.FromArgb(255,source.GetPixel(x+w/2,y+h/2));
+                        g.FillRectangle(fill,x,y,w,h);
+                    }
+                }
+            }
+            return;
+        }
         using(var pen=new Pen(Ink,Stroke){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
             if((Tool=="Pen" || Tool=="Highlighter") && Points.Count>1){
                 if(Tool=="Highlighter"){pen.Color=Color.FromArgb(115,Ink);pen.Width=Stroke*3;}
@@ -185,7 +208,8 @@ internal sealed class Editor : Form {
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wparam,IntPtr lparam);
     readonly Panel canvas=new CanvasPanel();
-    string tool="Pen";
+    string tool="Pointer";
+    bool straighten=true;
     Color ink=Color.OrangeRed;
     float stroke=5;
     readonly List<Button> toolButtons=new List<Button>();
@@ -219,7 +243,7 @@ internal sealed class Editor : Form {
         actions.Controls.Add(ToolButton("Save…",Save,false));
         actions.Controls.Add(IconButton("↪","Redo",Redo));
         actions.Controls.Add(IconButton("↶","Undo",Undo));
-        foreach(var entry in new[]{"↖|Pointer","✎|Pen","▱|Highlighter","╱|Line","↗|Arrow","□|Rectangle","○|Oval","Aa|Text","①|Step"}){
+        foreach(var entry in new[]{"↖|Pointer","✎|Pen","▱|Highlighter","╱|Line","↗|Arrow","□|Rectangle","○|Oval","Aa|Text","①|Step","▦|Mosaic","⌗|Crop"}){
             var parts=entry.Split('|');
             string current=parts[1];
             var button=IconButton(parts[0],current,()=>{tool=current;UpdateToolButtons();});
@@ -251,17 +275,32 @@ internal sealed class Editor : Form {
             weight.Paint+=(sender,e)=>PaintPill(weight,e.Graphics,stroke==selectedWidth?Color.White:Color.FromArgb(222,223,227));
             palette.Controls.Add(weight);
         }
+        var shape=new CheckBox{Text="Straighten shapes",AutoSize=true,Checked=true,Margin=new Padding(14,3,7,0),
+            ForeColor=Color.FromArgb(43,43,43)};
+        shape.CheckedChanged+=(sender,e)=>straighten=shape.Checked;
+        palette.Controls.Add(shape);
+        palette.Controls.Add(new Label{Text="Shift — straight angles / square",AutoSize=true,ForeColor=Color.DimGray,Margin=new Padding(4,5,0,0)});
         var topRow=new Panel{Dock=DockStyle.Fill};topRow.Controls.Add(tools);topRow.Controls.Add(actions);
         header.Controls.Add(topRow);header.Controls.Add(palette);header.Controls.Add(caption);
         canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
         canvas.Paint+=(s,e)=>{
             var rect=ImageRect();
-            e.Graphics.DrawImage(image,rect);
+            var viewport=Viewport(image,annotations);
+            if(rect.Width<=0 || rect.Height<=0)return;
+            e.Graphics.DrawImage(image,rect,viewport,GraphicsUnit.Pixel);
             var state=e.Graphics.Save();
-            e.Graphics.TranslateTransform(rect.X,rect.Y);e.Graphics.ScaleTransform(rect.Width/image.Width,rect.Height/image.Height);
+            e.Graphics.SetClip(rect);
+            e.Graphics.TranslateTransform(rect.X,rect.Y);
+            e.Graphics.ScaleTransform(rect.Width/viewport.Width,rect.Height/viewport.Height);
+            e.Graphics.TranslateTransform(-viewport.X,-viewport.Y);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            foreach(var op in annotations)op.Draw(e.Graphics);
-            if(active!=null)active.Draw(e.Graphics);
+            foreach(var op in annotations)op.Draw(e.Graphics,image);
+            if(active!=null){
+                if(active.Tool=="Crop"){
+                    using(var outline=new Pen(Color.DeepSkyBlue,2){DashStyle=DashStyle.Dash})
+                        e.Graphics.DrawRectangle(outline,active.Region(image));
+                }else active.Draw(e.Graphics,image);
+            }
             e.Graphics.Restore(state);
         };
         canvas.Resize+=(s,e)=>canvas.Invalidate();
@@ -283,13 +322,18 @@ internal sealed class Editor : Form {
         };
         canvas.MouseMove+=(s,e)=>{
             if(active==null)return;
-            var p=ImagePoint(e.Location);
+            var p=Constrain(active,ImagePoint(e.Location));
             if(active.Tool!="Pen" && active.Tool!="Highlighter" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
             canvas.Invalidate();
         };
         canvas.MouseUp+=(s,e)=>{
             if(active==null)return;
-            active.Points.Add(ImagePoint(e.Location));AddAnnotation(active);active=null;canvas.Capture=false;canvas.Invalidate();
+            active.Points.Add(Constrain(active,ImagePoint(e.Location)));
+            if((active.Tool!="Crop" && active.Tool!="Mosaic") || (active.Region(image).Width>1 && active.Region(image).Height>1)){
+                var snapped=straighten&&active.Tool=="Pen"?Straighten(active):null;
+                AddAnnotation(snapped??active);
+            }
+            active=null;canvas.Capture=false;canvas.Invalidate();
         };
         Controls.Add(canvas);Controls.Add(header);
     }
@@ -340,6 +384,11 @@ internal sealed class Editor : Form {
                 case "Arrow":g.DrawLine(pen,3,13,13,3);g.DrawLines(pen,new[]{new Point(7,3),new Point(13,3),new Point(13,9)});break;
                 case "Rectangle":g.DrawRectangle(pen,2,3,12,10);break;
                 case "Oval":g.DrawEllipse(pen,2,2,12,12);break;
+                case "Mosaic":
+                    g.DrawRectangle(pen,2,2,12,12);for(int i=6;i<14;i+=4){g.DrawLine(pen,i,2,i,14);g.DrawLine(pen,2,i,14,i);}break;
+                case "Crop":
+                    g.DrawLines(pen,new[]{new Point(5,1),new Point(5,11),new Point(15,11)});
+                    g.DrawLines(pen,new[]{new Point(1,5),new Point(11,5),new Point(11,15)});break;
                 case "Undo":
                 case "Redo":
                     if(label=="Redo"){g.TranslateTransform(16,0);g.ScaleTransform(-1,1);}
@@ -370,14 +419,74 @@ internal sealed class Editor : Form {
     }
     sealed class CanvasPanel:Panel{internal CanvasPanel(){DoubleBuffered=true;}}
     RectangleF ImageRect(){
-        float scale=Math.Max(0,Math.Min((canvas.ClientSize.Width-46f)/image.Width,(canvas.ClientSize.Height-52f)/image.Height));
-        float w=image.Width*scale,h=image.Height*scale;
+        var view=Viewport(image,annotations);
+        float scale=Math.Max(0,Math.Min((canvas.ClientSize.Width-46f)/view.Width,(canvas.ClientSize.Height-52f)/view.Height));
+        float w=view.Width*scale,h=view.Height*scale;
         return new RectangleF((canvas.ClientSize.Width-w)/2,(canvas.ClientSize.Height-h)/2,w,h);
     }
     PointF ImagePoint(Point p){
         var r=ImageRect();
-        return new PointF(Math.Max(0,Math.Min(image.Width,(p.X-r.X)*image.Width/r.Width)),
-                          Math.Max(0,Math.Min(image.Height,(p.Y-r.Y)*image.Height/r.Height)));
+        var view=Viewport(image,annotations);
+        return new PointF(view.X+Math.Max(0,Math.Min(view.Width,(p.X-r.X)*view.Width/r.Width)),
+                          view.Y+Math.Max(0,Math.Min(view.Height,(p.Y-r.Y)*view.Height/r.Height)));
+    }
+    PointF Constrain(Annotation op,PointF p){
+        if((ModifierKeys&Keys.Shift)==0)return p;
+        var a=op.Points[0];float dx=p.X-a.X,dy=p.Y-a.Y;
+        var view=Viewport(image,annotations);
+        if(op.Tool=="Rectangle"||op.Tool=="Oval"||op.Tool=="Crop"){
+            float side=Math.Max(Math.Abs(dx),Math.Abs(dy));
+            int sx=dx<0?-1:1,sy=dy<0?-1:1;
+            side=Math.Min(side,Math.Min(sx<0?a.X-view.Left:view.Right-a.X,sy<0?a.Y-view.Top:view.Bottom-a.Y));
+            return new PointF(a.X+sx*side,a.Y+sy*side);
+        }
+        if(op.Tool=="Line"||op.Tool=="Arrow"){
+            double angle=Math.Round(Math.Atan2(dy,dx)/(Math.PI/4))*Math.PI/4;
+            double length=Math.Sqrt(dx*dx+dy*dy);
+            return new PointF((float)(a.X+Math.Cos(angle)*length),(float)(a.Y+Math.Sin(angle)*length));
+        }
+        return p;
+    }
+    static double Distance(PointF a,PointF b){
+        double x=a.X-b.X,y=a.Y-b.Y;return Math.Sqrt(x*x+y*y);
+    }
+    static double Variation(double[] values){
+        double mean=values.Average();
+        return mean<=0?1:Math.Sqrt(values.Average(x=>(x-mean)*(x-mean)))/mean;
+    }
+    static Annotation Straighten(Annotation raw){
+        var pts=raw.Points;if(pts.Count<4)return null;
+        var first=pts[0];var last=pts[pts.Count-1];
+        double length=0;for(int i=1;i<pts.Count;i++)length+=Distance(pts[i-1],pts[i]);
+        if(length<24)return null;
+        double chord=Distance(first,last);
+        string tool=null;
+        if(chord>0.65*length){
+            double deviation=pts.Max(p=>Math.Abs((p.X-first.X)*(last.Y-first.Y)-(p.Y-first.Y)*(last.X-first.X))/chord);
+            if(deviation<0.08*chord)tool="Line";
+        }else if(chord<0.22*length){
+            float left=pts.Min(p=>p.X),top=pts.Min(p=>p.Y),right=pts.Max(p=>p.X),bottom=pts.Max(p=>p.Y);
+            double rx=(right-left)/2.0,ry=(bottom-top)/2.0;
+            if(Math.Min(rx,ry)>8){
+                double cx=left+rx,cy=top+ry;
+                var shape=pts.Select(p=>new{X=Math.Abs((p.X-cx)/rx),Y=Math.Abs((p.Y-cy)/ry)}).ToArray();
+                double box=Variation(shape.Select(p=>Math.Max(p.X,p.Y)).ToArray());
+                double oval=Variation(shape.Select(p=>Math.Sqrt(p.X*p.X+p.Y*p.Y)).ToArray());
+                if(box<0.10 && box<oval*0.78)tool="Rectangle";else if(oval<0.12)tool="Oval";
+                first=new PointF(left,top);last=new PointF(right,bottom);
+            }
+        }
+        if(tool==null)return null;
+        var op=new Annotation{Tool=tool,Ink=raw.Ink,Stroke=raw.Stroke,Original=raw};
+        op.Points.Add(first);op.Points.Add(last);return op;
+    }
+    static Rectangle Viewport(Bitmap source,IEnumerable<Annotation> ops){
+        var result=new Rectangle(Point.Empty,source.Size);
+        foreach(var op in ops)if(op.Tool=="Crop"){
+            var clipped=Rectangle.Intersect(result,op.Region(source));
+            if(clipped.Width>1&&clipped.Height>1)result=clipped;
+        }
+        return result;
     }
     string AskText(){
         using(var form=new Form{Text="Annotation",Width=390,Height=145,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false}){
@@ -389,11 +498,24 @@ internal sealed class Editor : Form {
     }
     internal static Bitmap Render(Bitmap source,IEnumerable<Annotation> ops){
         var result=new Bitmap(source);
-        using(var g=Graphics.FromImage(result)){g.SmoothingMode=SmoothingMode.AntiAlias;foreach(var op in ops)op.Draw(g);}
-        return result;
+        var list=ops.ToList();
+        using(var g=Graphics.FromImage(result)){g.SmoothingMode=SmoothingMode.AntiAlias;foreach(var op in list)op.Draw(g,source);}
+        var view=Viewport(source,list);
+        if(view.Size==source.Size)return result;
+        using(result)return result.Clone(view,PixelFormat.Format32bppArgb);
     }
-    void Undo(){if(annotations.Count>0){redo.Push(annotations[annotations.Count-1]);annotations.RemoveAt(annotations.Count-1);canvas.Invalidate();}}
-    void Redo(){if(redo.Count>0){annotations.Add(redo.Pop());canvas.Invalidate();}}
+    void Undo(){
+        if(annotations.Count==0)return;
+        int last=annotations.Count-1;var op=annotations[last];redo.Push(op);
+        if(op.Original!=null)annotations[last]=op.Original;else annotations.RemoveAt(last);
+        canvas.Invalidate();
+    }
+    void Redo(){
+        if(redo.Count==0)return;
+        var op=redo.Pop();int last=annotations.Count-1;
+        if(last>=0 && op.Original==annotations[last])annotations[last]=op;else annotations.Add(op);
+        canvas.Invalidate();
+    }
     void Copy(){try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}}
     void Save(){
         using(var dialog=new SaveFileDialog{Filter="PNG image|*.png",DefaultExt="png",FileName="Screenshot.png"})
