@@ -21,7 +21,7 @@ internal sealed class CaptureTray : Form {
             try {using(var bitmap=ClipImage.Read(Clipboard.GetDataObject()))if(bitmap!=null)new Editor(new Bitmap(bitmap)).Show();}
             catch(Exception ex){MessageBox.Show(ex.Message,"Better Screenshot");}
         });
-        var sys=new ToolStripMenuItem("Replace Windows Win+Shift+S"){CheckOnClick=true,Checked=true};
+        var sys=new ToolStripMenuItem("Replace Windows ⊞+Shift+S"){CheckOnClick=true,Checked=true};
         sys.CheckedChanged+=(s,e)=>replace=sys.Checked;menu.Items.Add(sys);
         menu.Items.Add("Exit",null,(s,e)=>Application.ExitThread());
         tray.Text="Better Screenshot";tray.Icon=SystemIcons.Information;tray.ContextMenuStrip=menu;tray.Visible=true;
@@ -263,7 +263,11 @@ internal sealed class Editor : Form {
                 if(dialog.ShowDialog(this)==DialogResult.OK){ink=dialog.Color;custom.Invalidate();}
         },false);
         custom.Width=31;custom.Margin=new Padding(0,0,13,0);custom.AccessibleName="Custom color";
-        custom.Paint+=(sender,e)=>{using(var brush=new SolidBrush(ink))e.Graphics.FillRectangle(brush,2,2,26,17);};
+        custom.Paint+=(sender,e)=>{
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var shapePath=Round(new Rectangle(2,2,26,17),5))
+                using(var brush=new SolidBrush(ink))e.Graphics.FillPath(brush,shapePath);
+        };
         palette.Controls.Add(custom);
         foreach(var width in new[]{2,5,9}){
             int selectedWidth=width;
@@ -368,11 +372,11 @@ internal sealed class Editor : Form {
     void PaintIcon(Button button,Graphics g,string label,string glyph){
         var bounds=button.ClientRectangle;
         g.Clear(Color.FromArgb(237,238,240));g.SmoothingMode=SmoothingMode.AntiAlias;
-        if((string)button.Tag==tool || button.ClientRectangle.Contains(button.PointToClient(Cursor.Position))){
-            using(var path=Round(Rectangle.Inflate(bounds,-1,-1),4))
-                using(var brush=new SolidBrush((string)button.Tag==tool?Color.FromArgb(215,218,222):Color.FromArgb(227,228,231)))
-                    g.FillPath(brush,path);
-        }
+        bool selected=(string)button.Tag==tool;
+        bool hover=bounds.Contains(button.PointToClient(Cursor.Position));
+        using(var path=Round(Rectangle.Inflate(bounds,-1,-1),6))
+            using(var brush=new SolidBrush(selected?Color.FromArgb(215,218,222):hover?Color.FromArgb(224,226,229):Color.FromArgb(233,234,236)))
+                g.FillPath(brush,path);
         var state=g.Save();
         g.TranslateTransform((bounds.Width-16)/2f,(bounds.Height-16)/2f);
         using(var pen=new Pen(Color.FromArgb(61,62,65),1.25f)){
@@ -400,7 +404,7 @@ internal sealed class Editor : Form {
     }
     void PaintPill(Button button,Graphics g,Color surface){
         g.Clear(Color.FromArgb(237,238,240));g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var path=Round(Rectangle.Inflate(button.ClientRectangle,-1,-1),5))
+        using(var path=Round(Rectangle.Inflate(button.ClientRectangle,-1,-1),7))
             using(var fill=new SolidBrush(surface))g.FillPath(fill,path);
         TextRenderer.DrawText(g,button.Text,Font,button.ClientRectangle,button.ForeColor,
             TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
