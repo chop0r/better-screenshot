@@ -152,12 +152,24 @@ internal sealed class Annotation {
     internal string Tool,Text;
     internal Color Ink=Color.OrangeRed;
     internal float Stroke=5;
+    internal int Number;
     internal readonly List<PointF> Points=new List<PointF>();
     internal void Draw(Graphics g){
         if(Points.Count==0)return;
         var a=Points[0];var b=Points[Points.Count-1];
         using(var pen=new Pen(Ink,Stroke){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
-            if(Tool=="Pen" && Points.Count>1)g.DrawLines(pen,Points.ToArray());
+            if((Tool=="Pen" || Tool=="Highlighter") && Points.Count>1){
+                if(Tool=="Highlighter"){pen.Color=Color.FromArgb(115,Ink);pen.Width=Stroke*3;}
+                g.DrawLines(pen,Points.ToArray());
+            }
+            if(Tool=="Line" && a!=b)g.DrawLine(pen,a,b);
+            if(Tool=="Oval")g.DrawEllipse(pen,Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y));
+            if(Tool=="Step"){
+                using(var brush=new SolidBrush(Ink))g.FillEllipse(brush,a.X-13,a.Y-13,26,26);
+                using(var font=new Font("Segoe UI",15,FontStyle.Bold,GraphicsUnit.Pixel))
+                using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
+                    g.DrawString(Number.ToString(),font,Brushes.White,new RectangleF(a.X-13,a.Y-13,26,26),format);
+            }
             if(Tool=="Rectangle")g.DrawRectangle(pen,Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y));
             if(Tool=="Arrow" && a!=b){using(var cap=new AdjustableArrowCap(4,5)){pen.CustomEndCap=cap;g.DrawLine(pen,a,b);}}
             if(Tool=="Text" && Text!=null)using(var font=new Font("Segoe UI",24,FontStyle.Bold,GraphicsUnit.Pixel))using(var brush=new SolidBrush(Ink))g.DrawString(Text,font,brush,a);
@@ -168,6 +180,10 @@ internal sealed class Annotation {
 internal sealed class Editor : Form {
     readonly Bitmap image;
     readonly List<Annotation> annotations=new List<Annotation>();
+    readonly Stack<Annotation> redo=new Stack<Annotation>();
+    readonly ToolTip tips=new ToolTip();
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wparam,IntPtr lparam);
     readonly Panel canvas=new CanvasPanel();
     string tool="Pen";
     Color ink=Color.OrangeRed;
@@ -175,32 +191,56 @@ internal sealed class Editor : Form {
     readonly List<Button> toolButtons=new List<Button>();
     Annotation active;
     internal Editor(Bitmap image){
-        this.image=image;Text="Better Screenshot — Editor";Width=960;Height=700;KeyPreview=true;
+        this.image=image;Text="Screenshot Editor";Width=986;Height=900;KeyPreview=true;
+        FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.CenterScreen;
-        Font=new Font("Segoe UI",10);MinimumSize=new Size(650,390);
-        var header=new Panel{Dock=DockStyle.Top,Height=76,BackColor=Color.FromArgb(239,240,243)};
-        var tools=new FlowLayoutPanel{Dock=DockStyle.Fill,Height=37,Padding=new Padding(8,3,0,0),WrapContents=false};
-        var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=235,Height=36,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
+        Font=new Font("Segoe UI",9);MinimumSize=new Size(650,390);
+        var header=new Panel{Dock=DockStyle.Top,Height=98,BackColor=Color.FromArgb(238,239,241)};
+        var caption=new Panel{Dock=DockStyle.Top,Height=28};
+        var captionText=new Label{Dock=DockStyle.Fill,Text=Text,TextAlign=ContentAlignment.MiddleCenter,
+            Font=new Font(Font,FontStyle.Bold),ForeColor=Color.FromArgb(54,54,54)};
+        MouseEventHandler drag=(sender,e)=>{
+            if(e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);}
+        };
+        captionText.MouseDown+=drag;
+        captionText.DoubleClick+=(sender,e)=>ToggleMaximize();
+        caption.Controls.Add(captionText);
+        var lights=new FlowLayoutPanel{Dock=DockStyle.Left,Width=68,Padding=new Padding(8,7,0,0),WrapContents=false};
+        lights.Controls.Add(ColorButton(Color.FromArgb(255,95,87),"Close",Close,12,8));
+        lights.Controls.Add(ColorButton(Color.FromArgb(254,188,46),"Minimize",()=>WindowState=FormWindowState.Minimized,12,8));
+        lights.Controls.Add(ColorButton(Color.FromArgb(40,200,64),"Zoom",ToggleMaximize,12,8));
+        caption.Controls.Add(lights);
+        var tools=new FlowLayoutPanel{Dock=DockStyle.Fill,Height=31,Padding=new Padding(10,3,0,0),WrapContents=false};
+        var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=208,Height=34,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
         actions.Controls.Add(ToolButton("Copy",Copy,true));
-        actions.Controls.Add(ToolButton("Save PNG",Save,false));
-        actions.Controls.Add(ToolButton("Undo",Undo,false));
-        foreach(var name in new[]{"Pen","Arrow","Rectangle","Text"}){
-            string current=name;
-            var button=ToolButton(name,()=>{tool=current;UpdateToolButtons();},false);
+        actions.Controls.Add(ToolButton("Save…",Save,false));
+        actions.Controls.Add(IconButton("↪","Redo",Redo));
+        actions.Controls.Add(IconButton("↶","Undo",Undo));
+        foreach(var entry in new[]{"↖|Pointer","✎|Pen","▱|Highlighter","╱|Line","↗|Arrow","□|Rectangle","○|Oval","Aa|Text","①|Step"}){
+            var parts=entry.Split('|');
+            string current=parts[1];
+            var button=IconButton(parts[0],current,()=>{tool=current;UpdateToolButtons();});
+            button.Tag=current;
             toolButtons.Add(button);tools.Controls.Add(button);
         }
         UpdateToolButtons();
-        var palette=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=37,Padding=new Padding(8,1,0,0),WrapContents=false};
-        foreach(var color in new[]{Color.OrangeRed,Color.Gold,Color.MediumSeaGreen,Color.DeepSkyBlue,Color.Black,Color.White}){
+        var palette=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=33,Padding=new Padding(14,3,0,0),WrapContents=false};
+        foreach(var color in new[]{Color.FromArgb(255,59,48),Color.DarkOrange,Color.Gold,Color.LimeGreen,
+                                  Color.FromArgb(0,122,255),Color.Black,Color.White}){
             Color current=color;
-            var swatch=ToolButton("●",()=>{ink=current;},false);
-            swatch.AutoSize=false;swatch.Width=30;swatch.ForeColor=color;swatch.BackColor=Color.FromArgb(215,218,223);
-            palette.Controls.Add(swatch);
+            palette.Controls.Add(ColorButton(color,color.Name,()=>ink=current,16,14));
         }
-        palette.Controls.Add(ToolButton("Thin",()=>stroke=2,false));
-        palette.Controls.Add(ToolButton("Medium",()=>stroke=5,false));
-        palette.Controls.Add(ToolButton("Thick",()=>stroke=9,false));
-        var topRow=new Panel{Dock=DockStyle.Top,Height=38}; topRow.Controls.Add(tools);topRow.Controls.Add(actions); header.Controls.Add(palette);header.Controls.Add(topRow);
+        var custom=ToolButton("Color…",()=>{
+            using(var dialog=new ColorDialog{Color=ink,FullOpen=true})
+                if(dialog.ShowDialog(this)==DialogResult.OK)ink=dialog.Color;
+        },false);
+        palette.Controls.Add(custom);
+        foreach(var width in new[]{2,5,9}){
+            int selectedWidth=width;
+            palette.Controls.Add(ToolButton(width==2?"Thin":width==5?"Medium":"Thick",()=>stroke=selectedWidth,false));
+        }
+        var topRow=new Panel{Dock=DockStyle.Fill};topRow.Controls.Add(tools);topRow.Controls.Add(actions);
+        header.Controls.Add(topRow);header.Controls.Add(palette);header.Controls.Add(caption);
         canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
         canvas.Paint+=(s,e)=>{
             var rect=ImageRect();
@@ -214,12 +254,16 @@ internal sealed class Editor : Form {
         };
         canvas.Resize+=(s,e)=>canvas.Invalidate();
         canvas.MouseDown+=(s,e)=>{
-            if(e.Button!=MouseButtons.Left || !ImageRect().Contains(e.Location))return;
+            if(e.Button!=MouseButtons.Left || tool=="Pointer" || !ImageRect().Contains(e.Location))return;
+            if(tool=="Step"){
+                var op=new Annotation{Tool=tool,Ink=ink,Number=annotations.Count(x=>x.Tool=="Step")+1};
+                op.Points.Add(ImagePoint(e.Location));AddAnnotation(op);return;
+            }
             if(tool=="Text"){
                 var value=AskText();
                 if(!String.IsNullOrWhiteSpace(value)) {
                     var item=new Annotation{Tool=tool,Text=value,Ink=ink,Stroke=stroke};item.Points.Add(ImagePoint(e.Location));
-                    annotations.Add(item);canvas.Invalidate();
+                    AddAnnotation(item);
                 }
                 return;
             }
@@ -228,27 +272,42 @@ internal sealed class Editor : Form {
         canvas.MouseMove+=(s,e)=>{
             if(active==null)return;
             var p=ImagePoint(e.Location);
-            if(active.Tool!="Pen" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
+            if(active.Tool!="Pen" && active.Tool!="Highlighter" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
             canvas.Invalidate();
         };
         canvas.MouseUp+=(s,e)=>{
             if(active==null)return;
-            active.Points.Add(ImagePoint(e.Location));annotations.Add(active);active=null;canvas.Capture=false;canvas.Invalidate();
+            active.Points.Add(ImagePoint(e.Location));AddAnnotation(active);active=null;canvas.Capture=false;canvas.Invalidate();
         };
         Controls.Add(canvas);Controls.Add(header);
     }
+    void ToggleMaximize(){
+        WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+    }
+    Button ColorButton(Color color,string label,Action action,int size,int gap){
+        var b=new Button{Width=size,Height=size,BackColor=Color.FromArgb(238,239,241),FlatStyle=FlatStyle.Flat,
+            Margin=new Padding(0,0,gap,0),AccessibleName=label};
+        b.FlatAppearance.BorderSize=0;
+        b.Paint+=(sender,e)=>{e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var fill=new SolidBrush(color))e.Graphics.FillEllipse(fill,1,1,size-2,size-2);if(color==Color.White)e.Graphics.DrawEllipse(Pens.LightGray,1,1,size-2,size-2);};
+        b.Click+=(sender,e)=>action();tips.SetToolTip(b,label);return b;
+    }
+    Button IconButton(string glyph,string label,Action action){
+        var button=ToolButton(glyph,action,false);button.AutoSize=false;button.Width=29;
+        button.AccessibleName=label;tips.SetToolTip(button,label);return button;
+    }
+    void AddAnnotation(Annotation annotation){annotations.Add(annotation);redo.Clear();canvas.Invalidate();}
     Button ToolButton(string label,Action action,bool primary){
-        var b=new Button{Text=label,Height=29,AutoSize=true,FlatStyle=FlatStyle.Flat,Margin=new Padding(3,1,0,0),
-            BackColor=primary?Color.FromArgb(23,110,221):Color.FromArgb(222,224,229),
+        var b=new Button{Text=label,Height=23,Width=Math.Max(48,TextRenderer.MeasureText(label,Font).Width+14),AutoSize=false,FlatStyle=FlatStyle.Flat,Margin=new Padding(3,1,0,0),
+            BackColor=primary?Color.FromArgb(0,113,237):Color.FromArgb(227,228,231),
             ForeColor=primary?Color.White:Color.FromArgb(29,35,43)};
         b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>action();return b;
     }
     void UpdateToolButtons(){
-        foreach(var button in toolButtons)button.BackColor=button.Text==tool?Color.FromArgb(179,210,249):Color.FromArgb(222,224,229);
+        foreach(var button in toolButtons)button.BackColor=(string)button.Tag==tool?Color.FromArgb(195,216,243):Color.FromArgb(232,233,235);
     }
     sealed class CanvasPanel:Panel{internal CanvasPanel(){DoubleBuffered=true;}}
     RectangleF ImageRect(){
-        float scale=Math.Min((float)canvas.ClientSize.Width/image.Width,(float)canvas.ClientSize.Height/image.Height);
+        float scale=Math.Max(0,Math.Min((canvas.ClientSize.Width-46f)/image.Width,(canvas.ClientSize.Height-52f)/image.Height));
         float w=image.Width*scale,h=image.Height*scale;
         return new RectangleF((canvas.ClientSize.Width-w)/2,(canvas.ClientSize.Height-h)/2,w,h);
     }
@@ -270,7 +329,8 @@ internal sealed class Editor : Form {
         using(var g=Graphics.FromImage(result)){g.SmoothingMode=SmoothingMode.AntiAlias;foreach(var op in ops)op.Draw(g);}
         return result;
     }
-    void Undo(){if(annotations.Count>0){annotations.RemoveAt(annotations.Count-1);canvas.Invalidate();}}
+    void Undo(){if(annotations.Count>0){redo.Push(annotations[annotations.Count-1]);annotations.RemoveAt(annotations.Count-1);canvas.Invalidate();}}
+    void Redo(){if(redo.Count>0){annotations.Add(redo.Pop());canvas.Invalidate();}}
     void Copy(){try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}}
     void Save(){
         using(var dialog=new SaveFileDialog{Filter="PNG image|*.png",DefaultExt="png",FileName="Screenshot.png"})
@@ -278,11 +338,12 @@ internal sealed class Editor : Form {
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
         if(key==(Keys.Control|Keys.Z)){Undo();return true;}
+        if(key==(Keys.Control|Keys.Y)||key==(Keys.Control|Keys.Shift|Keys.Z)){Redo();return true;}
         if(key==(Keys.Control|Keys.C)){Copy();return true;}
         if(key==(Keys.Control|Keys.S)){Save();return true;}
         return base.ProcessCmdKey(ref msg,key);
     }
-    protected override void Dispose(bool disposing){if(disposing)image.Dispose();base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){tips.Dispose();image.Dispose();}base.Dispose(disposing);}
 }
 
 internal static class Program {
