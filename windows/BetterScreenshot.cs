@@ -274,8 +274,6 @@ internal sealed class Editor : Form {
     readonly List<Annotation> annotations=new List<Annotation>();
     readonly Stack<Annotation> redo=new Stack<Annotation>();
     readonly ToolTip tips=new ToolTip();
-    [DllImport("user32.dll")] static extern bool ReleaseCapture();
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wparam,IntPtr lparam);
     readonly Panel canvas=new CanvasPanel();
     string tool="Pointer";
     bool straighten=true;
@@ -285,27 +283,11 @@ internal sealed class Editor : Form {
     Annotation active;
     internal Editor(Bitmap image){
         this.image=image;Text="Screenshot Editor";Width=986;Height=900;KeyPreview=true;
-        FormBorderStyle=FormBorderStyle.None;
+        FormBorderStyle=FormBorderStyle.Sizable;
         BackColor=Color.FromArgb(33,33,33);
-        Resize+=(sender,e)=>RoundWindow();RoundWindow();
         StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",9);MinimumSize=new Size(650,390);
-        var header=new Panel{Dock=DockStyle.Top,Height=98,BackColor=Color.FromArgb(237,238,240)};
-        var caption=new Panel{Dock=DockStyle.Top,Height=28};
-        caption.Paint+=(sender,e)=>e.Graphics.DrawLine(Pens.LightGray,0,27,caption.Width,27);
-        var captionText=new Label{Dock=DockStyle.Fill,Text=Text,TextAlign=ContentAlignment.MiddleCenter,
-            Font=new Font(Font,FontStyle.Bold),Padding=new Padding(68,0,0,0),ForeColor=Color.FromArgb(54,54,54)};
-        MouseEventHandler drag=(sender,e)=>{
-            if(e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);}
-        };
-        captionText.MouseDown+=drag;
-        captionText.DoubleClick+=(sender,e)=>ToggleMaximize();
-        caption.Controls.Add(captionText);
-        var lights=new FlowLayoutPanel{Dock=DockStyle.Left,Width=68,Padding=new Padding(10,8,0,0),WrapContents=false};
-        lights.Controls.Add(ColorButton(Color.FromArgb(255,95,87),"Close",Close,12,8));
-        lights.Controls.Add(ColorButton(Color.FromArgb(254,188,46),"Minimize",()=>WindowState=FormWindowState.Minimized,12,8));
-        lights.Controls.Add(ColorButton(Color.FromArgb(40,200,64),"Zoom",ToggleMaximize,12,8));
-        caption.Controls.Add(lights);
+        var header=new Panel{Dock=DockStyle.Top,Height=70,BackColor=Color.FromArgb(237,238,240)};
         var tools=new FlowLayoutPanel{Dock=DockStyle.Fill,Height=31,Padding=new Padding(10,3,0,0),WrapContents=false};
         var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=208,Height=34,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
         actions.Controls.Add(ToolButton("Copy",Copy,true));
@@ -354,7 +336,7 @@ internal sealed class Editor : Form {
         palette.Controls.Add(shape);
         palette.Controls.Add(new Label{Text="Shift — straight angles / square",AutoSize=true,ForeColor=Color.DimGray,Margin=new Padding(4,5,0,0)});
         var topRow=new Panel{Dock=DockStyle.Fill};topRow.Controls.Add(tools);topRow.Controls.Add(actions);
-        header.Controls.Add(topRow);header.Controls.Add(palette);header.Controls.Add(caption);
+        header.Controls.Add(topRow);header.Controls.Add(palette);
         canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
         canvas.Paint+=(s,e)=>{
             var rect=ImageRect();
@@ -410,10 +392,6 @@ internal sealed class Editor : Form {
         };
         Controls.Add(canvas);Controls.Add(header);
     }
-    void RoundWindow(){
-        if(WindowState==FormWindowState.Maximized){Region=null;return;}
-        using(var path=Round(new Rectangle(0,0,Width,Height),13))Region=new Region(path);
-    }
     static GraphicsPath Round(Rectangle r,int radius) {
         var path=new GraphicsPath();
         int d=Math.Min(radius*2,Math.Min(r.Width,r.Height));
@@ -421,9 +399,6 @@ internal sealed class Editor : Form {
         path.AddArc(r.Left,r.Top,d,d,180,90);path.AddArc(r.Right-d,r.Top,d,d,270,90);
         path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.Left,r.Bottom-d,d,d,90,90);
         path.CloseFigure();return path;
-    }
-    void ToggleMaximize(){
-        WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
     }
     Button ColorButton(Color color,string label,Action action,int size,int gap){
         var b=new Button{Width=size,Height=size,BackColor=Color.FromArgb(238,239,241),FlatStyle=FlatStyle.Flat,
