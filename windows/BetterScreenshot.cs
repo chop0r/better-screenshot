@@ -1,0 +1,292 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+internal sealed class CaptureTray : Form {
+    readonly NotifyIcon tray=new NotifyIcon();
+    readonly Shortcut shortcut;
+    bool replace=true;
+    bool busy;
+    internal CaptureTray() {
+        var menu=new ContextMenuStrip();
+        menu.Items.Add("Capture",null,(s,e)=>TakeCapture());
+        menu.Items.Add("Edit clipboard image",null,(s,e)=>{
+            try {using(var bitmap=ClipImage.Read(Clipboard.GetDataObject()))if(bitmap!=null)new Editor(new Bitmap(bitmap)).Show();}
+            catch(Exception ex){MessageBox.Show(ex.Message,"Better Screenshot");}
+        });
+        var sys=new ToolStripMenuItem("Replace Windows Win+Shift+S"){CheckOnClick=true,Checked=true};
+        sys.CheckedChanged+=(s,e)=>replace=sys.Checked;menu.Items.Add(sys);
+        menu.Items.Add("Exit",null,(s,e)=>Application.ExitThread());
+        tray.Text="Better Screenshot";tray.Icon=SystemIcons.Information;tray.ContextMenuStrip=menu;tray.Visible=true;
+        tray.DoubleClick+=(s,e)=>TakeCapture();
+        var handle=Handle;
+        shortcut=new Shortcut(this,(key,win)=>{
+            if(key!='S')return false;
+            bool shift=Native.Down(0x10),ctrl=Native.Down(0x11),alt=Native.Down(0x12);
+            return (replace && win && shift && !ctrl && !alt)||(!win && ctrl && alt && !shift);
+        },key=>TakeCapture());
+        if(!shortcut.Installed)tray.ShowBalloonTip(5000,"Better Screenshot","Hotkeys unavailable. Capture from the tray.",ToolTipIcon.Warning);
+    }
+    void TakeCapture() {
+        if(busy)return;
+        busy=true;
+        try {
+            var screen=SystemInformation.VirtualScreen;
+            using(var desktop=new Bitmap(screen.Width,screen.Height,PixelFormat.Format32bppArgb)) {
+                using(var g=Graphics.FromImage(desktop))g.CopyFromScreen(screen.Location,Point.Empty,screen.Size,CopyPixelOperation.SourceCopy);
+                using(var picker=new Picker(desktop,screen)) {
+                    if(picker.ShowDialog()!=DialogResult.OK || picker.Selection.Width<2 || picker.Selection.Height<2)return;
+                    using(var image=desktop.Clone(picker.Selection,PixelFormat.Format32bppArgb)) {
+                        ClipImage.Write(image);
+                        new Preview(new Bitmap(image)).Show();
+                    }
+                }
+            }
+        } catch(Exception e){MessageBox.Show(e.Message,"Better Screenshot");}
+        finally {busy=false;}
+    }
+    protected override void Dispose(bool disposing) {
+        if(disposing){if(shortcut!=null)shortcut.Dispose();tray.Dispose();}
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class Picker : Form {
+    [StructLayout(LayoutKind.Sequential)] struct RECT {internal int left,top,right,bottom;}
+    delegate bool EnumProc(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc,IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out RECT rect);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attr,out RECT rect,int size);
+    [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")] static extern int GetCloaked(IntPtr hwnd,int attr,out int value,int size);
+    readonly Bitmap desktop;
+    readonly Rectangle screen;
+    readonly List<Rectangle> windows=new List<Rectangle>();
+    Point start;
+    bool drag;
+    int mode;
+    internal Rectangle Selection{get;private set;}
+    internal Picker(Bitmap desktop,Rectangle screen) {
+        this.desktop=desktop;this.screen=screen;
+        EnumWindows((hwnd,data)=>{
+            if(!IsWindowVisible(hwnd)||GetWindowTextLength(hwnd)==0)return true;
+            int cloaked; if(GetCloaked(hwnd,14,out cloaked,4)==0 && cloaked!=0)return true;
+            RECT r;
+            if(DwmGetWindowAttribute(hwnd,9,out r,16)!=0 && !GetWindowRect(hwnd,out r))return true;
+            var bounds=Rectangle.Intersect(screen,Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom));
+            if(bounds.Width>20 && bounds.Height>20)windows.Add(bounds);
+            return true;
+        },IntPtr.Zero);
+        FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
+        ShowInTaskbar=false;TopMost=true;Bounds=screen;KeyPreview=true;DoubleBuffered=true;Cursor=Cursors.Cross;
+    }
+    Rectangle Local(Rectangle rect) {rect.Offset(-screen.X,-screen.Y);return Rectangle.Intersect(ClientRectangle,rect);}
+    static Rectangle Between(Point a,Point b){return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X),Math.Max(a.Y,b.Y));}
+    void UpdateSelection(Point p){
+        if(mode==0){if(drag)Selection=Rectangle.Intersect(ClientRectangle,Between(start,p));}
+        else {
+            var global=new Point(p.X+screen.X,p.Y+screen.Y);
+            if(mode==1)Selection=Local(windows.FirstOrDefault(x=>x.Contains(global)));
+            else Selection=Local(Screen.FromPoint(global).Bounds);
+        }
+        Invalidate();
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.DrawImageUnscaled(desktop,0,0);
+        using(var dim=new SolidBrush(Color.FromArgb(120,0,0,0)))e.Graphics.FillRectangle(dim,ClientRectangle);
+        if(Selection.Width>0 && Selection.Height>0){
+            e.Graphics.DrawImage(desktop,Selection,Selection,GraphicsUnit.Pixel);
+            using(var pen=new Pen(Color.DeepSkyBlue,2))e.Graphics.DrawRectangle(pen,Selection);
+        }
+        var where=Local(Screen.FromPoint(Cursor.Position).Bounds);
+        var label=new Rectangle(where.X+14,where.Y+14,400,34);
+        e.Graphics.FillRectangle(Brushes.Black,label);
+        TextRenderer.DrawText(e.Graphics, "A: Area   W: Window   S: Screen   Esc: Cancel",Font,label,Color.White,TextFormatFlags.VerticalCenter);
+    }
+    protected override void OnMouseDown(MouseEventArgs e){
+        if(e.Button!=MouseButtons.Left)return;
+        if(mode!=0){UpdateSelection(e.Location);if(Selection.Width>1){DialogResult=DialogResult.OK;Close();}return;}
+        start=e.Location;drag=true;Capture=true;UpdateSelection(e.Location);
+    }
+    protected override void OnMouseMove(MouseEventArgs e){UpdateSelection(e.Location);}
+    protected override void OnMouseUp(MouseEventArgs e){
+        if(e.Button!=MouseButtons.Left||!drag)return;
+        UpdateSelection(e.Location);drag=false;Capture=false;
+        if(Selection.Width>1&&Selection.Height>1){DialogResult=DialogResult.OK;Close();}
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys key){
+        if(key==Keys.Escape){DialogResult=DialogResult.Cancel;Close();return true;}
+        if(key==Keys.A||key==Keys.W||key==Keys.S){
+            mode=key==Keys.A?0:key==Keys.W?1:2;Selection=Rectangle.Empty;UpdateSelection(PointToClient(Cursor.Position));return true;
+        }
+        return base.ProcessCmdKey(ref msg,key);
+    }
+}
+
+internal sealed class Preview : Form {
+    readonly Bitmap image;
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=5500};
+    internal Preview(Bitmap image){
+        this.image=image;
+        Text="Better Screenshot";FormBorderStyle=FormBorderStyle.FixedToolWindow;TopMost=true;ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual;Width=240;Height=165;
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(area.Right-Width-12,area.Bottom-Height-12);
+        var picture=new PictureBox{Dock=DockStyle.Fill,Image=image,SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};
+        Controls.Add(picture);
+        picture.Click+=(s,e)=>{new Editor(new Bitmap(image)).Show();Close();};
+        timer.Tick+=(s,e)=>Close();timer.Start();
+    }
+    protected override bool ShowWithoutActivation{get{return true;}}
+    protected override void Dispose(bool disposing){if(disposing){timer.Dispose();image.Dispose();}base.Dispose(disposing);}
+}
+
+internal sealed class Annotation {
+    internal string Tool,Text;
+    internal readonly List<PointF> Points=new List<PointF>();
+    internal void Draw(Graphics g){
+        if(Points.Count==0)return;
+        var a=Points[0];var b=Points[Points.Count-1];
+        using(var pen=new Pen(Color.OrangeRed,5){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
+            if(Tool=="Pen" && Points.Count>1)g.DrawLines(pen,Points.ToArray());
+            if(Tool=="Rectangle")g.DrawRectangle(pen,Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y));
+            if(Tool=="Arrow" && a!=b){using(var cap=new AdjustableArrowCap(4,5)){pen.CustomEndCap=cap;g.DrawLine(pen,a,b);}}
+            if(Tool=="Text" && Text!=null)using(var font=new Font("Segoe UI",24,FontStyle.Bold,GraphicsUnit.Pixel))using(var brush=new SolidBrush(Color.OrangeRed))g.DrawString(Text,font,brush,a);
+        }
+    }
+}
+
+internal sealed class Editor : Form {
+    readonly Bitmap image;
+    readonly List<Annotation> annotations=new List<Annotation>();
+    readonly Panel canvas=new CanvasPanel();
+    readonly ComboBox tools=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=110};
+    Annotation active;
+    internal Editor(Bitmap image){
+        this.image=image;Text="Better Screenshot — Editor";Width=960;Height=700;KeyPreview=true;
+        StartPosition=FormStartPosition.CenterScreen;
+        tools.Items.AddRange(new object[]{"Pen","Arrow","Rectangle","Text"});tools.SelectedIndex=0;
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=46,Padding=new Padding(8)};
+        bar.Controls.Add(tools);
+        Action<string,Action> add=(title,fn)=>{
+            var b=new Button{Text=title,AutoSize=true};
+            b.Click+=(s,e)=>fn();bar.Controls.Add(b);
+        };
+        add("Undo",Undo);add("Copy",Copy);add("Save PNG",Save);
+        canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
+        canvas.Paint+=(s,e)=>{
+            var rect=ImageRect();
+            e.Graphics.DrawImage(image,rect);
+            var state=e.Graphics.Save();
+            e.Graphics.TranslateTransform(rect.X,rect.Y);e.Graphics.ScaleTransform(rect.Width/image.Width,rect.Height/image.Height);
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            foreach(var op in annotations)op.Draw(e.Graphics);
+            if(active!=null)active.Draw(e.Graphics);
+            e.Graphics.Restore(state);
+        };
+        canvas.Resize+=(s,e)=>canvas.Invalidate();
+        canvas.MouseDown+=(s,e)=>{
+            if(e.Button!=MouseButtons.Left || !ImageRect().Contains(e.Location))return;
+            var tool=(string)tools.SelectedItem;
+            if(tool=="Text"){
+                var value=AskText();
+                if(!String.IsNullOrWhiteSpace(value)) {
+                    var item=new Annotation{Tool=tool,Text=value};item.Points.Add(ImagePoint(e.Location));
+                    annotations.Add(item);canvas.Invalidate();
+                }
+                return;
+            }
+            active=new Annotation{Tool=tool};active.Points.Add(ImagePoint(e.Location));canvas.Capture=true;
+        };
+        canvas.MouseMove+=(s,e)=>{
+            if(active==null)return;
+            var p=ImagePoint(e.Location);
+            if(active.Tool!="Pen" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
+            canvas.Invalidate();
+        };
+        canvas.MouseUp+=(s,e)=>{
+            if(active==null)return;
+            active.Points.Add(ImagePoint(e.Location));annotations.Add(active);active=null;canvas.Capture=false;canvas.Invalidate();
+        };
+        Controls.Add(canvas);Controls.Add(bar);
+    }
+    sealed class CanvasPanel:Panel{internal CanvasPanel(){DoubleBuffered=true;}}
+    RectangleF ImageRect(){
+        float scale=Math.Min((float)canvas.ClientSize.Width/image.Width,(float)canvas.ClientSize.Height/image.Height);
+        float w=image.Width*scale,h=image.Height*scale;
+        return new RectangleF((canvas.ClientSize.Width-w)/2,(canvas.ClientSize.Height-h)/2,w,h);
+    }
+    PointF ImagePoint(Point p){
+        var r=ImageRect();
+        return new PointF(Math.Max(0,Math.Min(image.Width,(p.X-r.X)*image.Width/r.Width)),
+                          Math.Max(0,Math.Min(image.Height,(p.Y-r.Y)*image.Height/r.Height)));
+    }
+    string AskText(){
+        using(var form=new Form{Text="Annotation",Width=390,Height=145,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false}){
+            var input=new TextBox{Dock=DockStyle.Top};
+            var ok=new Button{Text="Add",Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
+            form.Controls.Add(input);form.Controls.Add(ok);form.AcceptButton=ok;
+            return form.ShowDialog(this)==DialogResult.OK?input.Text:null;
+        }
+    }
+    internal static Bitmap Render(Bitmap source,IEnumerable<Annotation> ops){
+        var result=new Bitmap(source);
+        using(var g=Graphics.FromImage(result)){g.SmoothingMode=SmoothingMode.AntiAlias;foreach(var op in ops)op.Draw(g);}
+        return result;
+    }
+    void Undo(){if(annotations.Count>0){annotations.RemoveAt(annotations.Count-1);canvas.Invalidate();}}
+    void Copy(){try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}}
+    void Save(){
+        using(var dialog=new SaveFileDialog{Filter="PNG image|*.png",DefaultExt="png",FileName="Screenshot.png"})
+            if(dialog.ShowDialog(this)==DialogResult.OK)try{using(var bitmap=Render(image,annotations))bitmap.Save(dialog.FileName,ImageFormat.Png);}catch(Exception e){MessageBox.Show(this,e.Message,Text);}
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys key){
+        if(key==(Keys.Control|Keys.Z)){Undo();return true;}
+        if(key==(Keys.Control|Keys.C)){Copy();return true;}
+        if(key==(Keys.Control|Keys.S)){Save();return true;}
+        return base.ProcessCmdKey(ref msg,key);
+    }
+    protected override void Dispose(bool disposing){if(disposing)image.Dispose();base.Dispose(disposing);}
+}
+
+internal static class Program {
+    [STAThread] static void Main(string[] args){
+        Native.EnableDpi();Application.EnableVisualStyles();
+        if(args.Length==1 && args[0]=="--self-test"){
+            using(var source=new Bitmap(24,24)){
+                var op=new Annotation{Tool="Pen"};op.Points.Add(new PointF(3,3));op.Points.Add(new PointF(20,20));
+                using(var edited=Editor.Render(source,new[]{op}))
+                using(var decoded=ClipImage.Decode(ClipImage.Encode(edited)))if(decoded.GetPixel(10,10).A==0)Environment.Exit(1);
+            }
+            return;
+        }
+        if(args.Length>0){
+            bool temp=args.Length==2&&args[0]=="--edit-temp";
+            var file=temp?args[1]:args[0];
+            try {
+                var png=File.ReadAllBytes(file);
+                using(var image=ClipImage.Decode(png)){
+                    if(temp) {
+                        var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Better Clipboard","edit");
+                        var full=Path.GetFullPath(file);
+                        Guid guid;
+                        if(String.Equals(Path.GetDirectoryName(full),root,StringComparison.OrdinalIgnoreCase) && Path.GetExtension(full)==".png" && Guid.TryParseExact(Path.GetFileNameWithoutExtension(full),"N",out guid))File.Delete(full);
+                    }
+                    using(var editor=new Editor(new Bitmap(image)))Application.Run(editor);
+                }
+            }catch(Exception e){MessageBox.Show(e.Message,"Better Screenshot");Environment.ExitCode=1;}
+            return;
+        }
+        bool first;
+        using(var mutex=new Mutex(true,@"Local\BetterScreenshot.Windows",out first)) {
+            if(first)using(var tray=new CaptureTray())Application.Run();
+        }
+    }
+}
