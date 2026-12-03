@@ -39,7 +39,7 @@ internal sealed class CaptureTray : Form {
         menu.Items.Add(Ui.Label("Settings…"),null,(s,e)=>OpenSettings());
         menu.Items.Add(Ui.Label("Exit"),null,(s,e)=>Application.ExitThread());
         if(preview)return;
-        tray.Text="Better Screenshot";tray.Icon=SystemIcons.Information;tray.ContextMenuStrip=menu;tray.Visible=true;
+        tray.Text="Better Screenshot";tray.Icon=Native.AppIcon;tray.ContextMenuStrip=menu;tray.Visible=true;
         tray.DoubleClick+=(s,e)=>TakeCapture();
         var handle=Handle;
         shortcut=new Shortcut(this,(key,win)=>{
@@ -70,6 +70,7 @@ internal sealed class CaptureTray : Form {
         settings.Choice(Ui.Label("Interface language (restart)"),new[]{"English","Русский"},Ui.Russian?1:0,
             v=>SettingsWindow.Write("Screenshot","UiLanguage",v));
         settings.StartAtLogin("Better Screenshot");
+        settings.Icon=Native.AppIcon;
         settings.Show();
     }
     async void TakeCapture() {
@@ -685,15 +686,21 @@ internal sealed class Annotation {
         if(Tool=="Mosaic"){
             var box=Region(source);
             if(box.Width<2||box.Height<2)return;
-            const int tile=16;
-            using(var fill=new SolidBrush(Color.Black)){
-                for(int y=box.Top;y<box.Bottom;y+=tile){
-                    for(int x=box.Left;x<box.Right;x+=tile){
-                        int w=Math.Min(tile,box.Right-x),h=Math.Min(tile,box.Bottom-y);
-                        fill.Color=Color.FromArgb(255,source.GetPixel(x+w/2,y+h/2));
-                        g.FillRectangle(fill,x,y,w,h);
-                    }
-                }
+            const int block=9;
+            int width=(box.Width+block-1)/block,height=(box.Height+block-1)/block;
+            using(var tiny=new Bitmap(width,height,PixelFormat.Format32bppPArgb))
+            using(var sampler=Graphics.FromImage(tiny))
+            using(var edges=new ImageAttributes()){
+                edges.SetWrapMode(WrapMode.TileFlipXY);
+                sampler.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                sampler.PixelOffsetMode=PixelOffsetMode.Half;
+                sampler.DrawImage(source,new Rectangle(0,0,width,height),box.X,box.Y,box.Width,box.Height,GraphicsUnit.Pixel,edges);
+                var state=g.Save();
+                g.SetClip(box,CombineMode.Intersect);
+                g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode=PixelOffsetMode.Half;
+                g.DrawImage(tiny,box,new Rectangle(0,0,width,height),GraphicsUnit.Pixel);
+                g.Restore(state);
             }
             return;
         }
@@ -732,7 +739,7 @@ internal sealed class Editor : Form {
     readonly Stack<Edit> undo=new Stack<Edit>(),redo=new Stack<Edit>();
     readonly ToolTip tips=new ToolTip();
     readonly Panel canvas=new CanvasPanel();
-    string tool="Pointer";
+    string tool="Pen";
     bool straighten=true;
     Color ink=Color.OrangeRed;
     float stroke=5;
@@ -743,7 +750,7 @@ internal sealed class Editor : Form {
     Size cachedSize;
     PointF mouseStart;
     internal Editor(Bitmap image){
-        this.image=image;Text=Ui.Label("Screenshot Editor");Width=986;Height=900;KeyPreview=true;
+        this.image=image;Icon=Native.AppIcon;Text=Ui.Label("Screenshot Editor");Width=986;Height=900;KeyPreview=true;
         FormBorderStyle=FormBorderStyle.Sizable;
         BackColor=Color.FromArgb(33,33,33);
         StartPosition=FormStartPosition.CenterScreen;
@@ -817,7 +824,7 @@ internal sealed class Editor : Form {
                     e.Graphics.DrawRectangle(pen,outline.X,outline.Y,outline.Width,outline.Height);
             }
             if(active!=null){
-                if(active.Tool=="Crop"||active.Tool=="Mosaic"){
+                if(active.Tool=="Crop"){
                     using(var outline=new Pen(Color.DeepSkyBlue,2){DashStyle=DashStyle.Dash})
                         e.Graphics.DrawRectangle(outline,active.Region(image));
                 }else active.Draw(e.Graphics,image);

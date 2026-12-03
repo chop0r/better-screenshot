@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 internal static class Native {
+    internal static readonly Icon AppIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
     [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern bool AddClipboardFormatListener(IntPtr hwnd);
