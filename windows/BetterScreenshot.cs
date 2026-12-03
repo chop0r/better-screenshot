@@ -12,7 +12,8 @@ using System.Windows.Forms;
 internal sealed class CaptureTray : Form {
     readonly NotifyIcon tray=new NotifyIcon();
     readonly Shortcut shortcut;
-    bool replace=true;
+    bool replace=SettingsWindow.Read("Screenshot","ReplaceShortcut",1,1)==1;
+    SettingsWindow settings;
     bool busy;
     internal CaptureTray() {
         var menu=new ContextMenuStrip();
@@ -21,8 +22,7 @@ internal sealed class CaptureTray : Form {
             try {using(var bitmap=ClipImage.Read(Clipboard.GetDataObject()))if(bitmap!=null)new Editor(new Bitmap(bitmap)).Show();}
             catch(Exception ex){MessageBox.Show(ex.Message,"Better Screenshot");}
         });
-        var sys=new ToolStripMenuItem("Replace Windows ⊞+Shift+S"){CheckOnClick=true,Checked=true};
-        sys.CheckedChanged+=(s,e)=>replace=sys.Checked;menu.Items.Add(sys);
+        menu.Items.Add("Settings…",null,(s,e)=>OpenSettings());
         menu.Items.Add("Exit",null,(s,e)=>Application.ExitThread());
         tray.Text="Better Screenshot";tray.Icon=SystemIcons.Information;tray.ContextMenuStrip=menu;tray.Visible=true;
         tray.DoubleClick+=(s,e)=>TakeCapture();
@@ -33,6 +33,21 @@ internal sealed class CaptureTray : Form {
             return (replace && win && shift && !ctrl && !alt)||(!win && ctrl && alt && !shift);
         },key=>TakeCapture());
         if(!shortcut.Installed)tray.ShowBalloonTip(5000,"Better Screenshot","Hotkeys unavailable. Capture from the tray.",ToolTipIcon.Warning);
+    }
+    void OpenSettings() {
+        if(settings!=null && !settings.IsDisposed){settings.Activate();return;}
+        settings=new SettingsWindow("Better Screenshot Settings",186);
+        settings.Info("Capture shortcut","Win + Shift + S / Ctrl + Alt + S");
+        settings.Choice("Thumbnail position",new[]{"Bottom left","Bottom right","Top left","Top right"},
+            SettingsWindow.Read("Screenshot","Corner",1,3),v=>SettingsWindow.Write("Screenshot","Corner",v));
+        settings.Choice("Show thumbnail for",new[]{"3 seconds","6 seconds","10 seconds"},
+            SettingsWindow.Read("Screenshot","Duration",1,2),v=>SettingsWindow.Write("Screenshot","Duration",v));
+        settings.Choice("Appearance",new[]{"Light","Dark"},
+            SettingsWindow.Read("Screenshot","Dark",0,1),v=>SettingsWindow.Write("Screenshot","Dark",v));
+        settings.Toggle("Replace Windows shortcut",replace,v=>{
+            replace=v;SettingsWindow.Write("Screenshot","ReplaceShortcut",v?1:0);
+        });
+        settings.Show();
     }
     void TakeCapture() {
         if(busy)return;
@@ -73,6 +88,7 @@ internal sealed class Picker : Form {
     Point start;
     bool drag;
     int mode;
+    readonly bool dark=SettingsWindow.Read("Screenshot","Dark",0,1)==1;
     internal Rectangle Selection{get;private set;}
     internal Picker(Bitmap desktop,Rectangle screen) {
         this.desktop=desktop;this.screen=screen;
@@ -152,18 +168,18 @@ internal sealed class Picker : Form {
         }
         if(drag)return;
         var toolbar=ToolbarBounds(PointToClient(Cursor.Position));
-        FillRounded(graphics,toolbar,12,Color.FromArgb(210,172,198,211));
-        FillRounded(graphics,new Rectangle(toolbar.X+16,toolbar.Y+7,155,20),5,Color.FromArgb(34,70,119,145));
+        FillRounded(graphics,toolbar,12,dark?Color.FromArgb(239,33,36,37):Color.FromArgb(210,172,198,211));
+        FillRounded(graphics,new Rectangle(toolbar.X+16,toolbar.Y+7,155,20),5,dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145));
         using(var modeFont=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var hintFont=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel)){
             var alignment=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding;
             for(int i=0;i<ModeLabels.Length;i++){
                 var button=ModeBounds(toolbar,i);
-                if(i==mode)FillRounded(graphics,button,5,Color.FromArgb(39,81,101));
-                TextRenderer.DrawText(graphics,ModeLabels[i],modeFont,button,i==mode?Color.White:Color.FromArgb(15,35,47),alignment);
+                if(i==mode)FillRounded(graphics,button,5,dark?Color.FromArgb(110,115,121):Color.FromArgb(39,81,101));
+                TextRenderer.DrawText(graphics,ModeLabels[i],modeFont,button,i==mode||dark?Color.White:Color.FromArgb(15,35,47),alignment);
             }
             var hint=new Rectangle(toolbar.X+177,toolbar.Y,82,toolbar.Height);
-            TextRenderer.DrawText(graphics,"Esc — cancel",hintFont,hint,Color.FromArgb(26,45,56),alignment);
+            TextRenderer.DrawText(graphics,"Esc — cancel",hintFont,hint,dark?Color.Silver:Color.FromArgb(26,45,56),alignment);
         }
     }
     protected override void OnMouseDown(MouseEventArgs e){
@@ -202,16 +218,33 @@ internal sealed class Picker : Form {
 
 internal sealed class Preview : Form {
     readonly Bitmap image;
-    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=5500};
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+    bool hover;
     internal Preview(Bitmap image){
         this.image=image;
-        Text="Better Screenshot";FormBorderStyle=FormBorderStyle.FixedToolWindow;TopMost=true;ShowInTaskbar=false;
-        StartPosition=FormStartPosition.Manual;Width=240;Height=165;
-        var area=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(area.Right-Width-12,area.Bottom-Height-12);
-        var picture=new PictureBox{Dock=DockStyle.Fill,Image=image,SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};
-        Controls.Add(picture);
-        picture.Click+=(s,e)=>{new Editor(new Bitmap(image)).Show();Close();};
-        timer.Tick+=(s,e)=>Close();timer.Start();
+        Text="Better Screenshot";FormBorderStyle=FormBorderStyle.None;TopMost=true;ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual;DoubleBuffered=true;Cursor=Cursors.Hand;
+        Width=240;Height=150;BackColor=Color.FromArgb(33,33,33);
+        using(var path=Editor.Round(ClientRectangle,8))Region=new Region(path);
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        int corner=SettingsWindow.Read("Screenshot","Corner",1,3);
+        Location=new Point(corner%2==0?area.Left+12:area.Right-Width-12,corner<2?area.Bottom-Height-12:area.Top+12);
+        timer.Interval=new[]{3000,6000,10000}[SettingsWindow.Read("Screenshot","Duration",1,2)];
+        timer.Tick+=(s,e)=>Close();
+        Shown+=(s,e)=>{if(!hover)timer.Start();};
+        MouseEnter+=(s,e)=>{hover=true;timer.Stop();Invalidate();};
+        MouseLeave+=(s,e)=>{hover=false;timer.Start();Invalidate();};
+        MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left){new Editor(new Bitmap(image)).Show();Close();}};
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        float scale=Math.Max((float)Width/image.Width,(float)Height/image.Height);
+        float width=image.Width*scale,height=image.Height*scale;
+        e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
+        e.Graphics.DrawImage(image,(Width-width)/2,(Height-height)/2,width,height);
+        var footer=new Rectangle(0,Height-21,Width,21);
+        using(var fill=new SolidBrush(Color.FromArgb(150,0,0,0)))e.Graphics.FillRectangle(fill,footer);
+        TextRenderer.DrawText(e.Graphics,hover?"Click to edit":"✓ Copied",Font,footer,Color.White,
+            TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
     }
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override void Dispose(bool disposing){if(disposing){timer.Dispose();image.Dispose();}base.Dispose(disposing);}
@@ -271,6 +304,10 @@ internal sealed class Annotation {
 
 internal sealed class Editor : Form {
     readonly Bitmap image;
+    readonly bool dark=SettingsWindow.Read("Screenshot","Dark",0,1)==1;
+    Color ToolbarSurface{get{return dark?Color.FromArgb(44,48,50):Color.FromArgb(237,238,240);}}
+    Color ToolbarInk{get{return dark?Color.Gainsboro:Color.FromArgb(61,62,65);}}
+    Color ButtonSurface{get{return dark?Color.FromArgb(72,75,78):Color.FromArgb(227,228,231);}}
     readonly List<Annotation> annotations=new List<Annotation>();
     readonly Stack<Annotation> redo=new Stack<Annotation>();
     readonly ToolTip tips=new ToolTip();
@@ -287,7 +324,7 @@ internal sealed class Editor : Form {
         BackColor=Color.FromArgb(33,33,33);
         StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",9);MinimumSize=new Size(650,390);
-        var header=new Panel{Dock=DockStyle.Top,Height=70,BackColor=Color.FromArgb(237,238,240)};
+        var header=new Panel{Dock=DockStyle.Top,Height=70,BackColor=ToolbarSurface};
         var tools=new FlowLayoutPanel{Dock=DockStyle.Fill,Height=31,Padding=new Padding(10,3,0,0),WrapContents=false};
         var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=208,Height=34,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
         actions.Controls.Add(ToolButton("Copy",Copy,true));
@@ -327,14 +364,14 @@ internal sealed class Editor : Form {
                 foreach(var c in palette.Controls.OfType<Button>()) if(c.Tag is int)c.Invalidate();
             },false);
             weight.Margin=new Padding(0);weight.Tag=selectedWidth;
-            weight.Paint+=(sender,e)=>PaintPill(weight,e.Graphics,stroke==selectedWidth?Color.White:Color.FromArgb(222,223,227));
+            weight.Paint+=(sender,e)=>PaintPill(weight,e.Graphics,stroke==selectedWidth?(dark?Color.DimGray:Color.White):ButtonSurface);
             palette.Controls.Add(weight);
         }
         var shape=new CheckBox{Text="Straighten shapes",AutoSize=true,Checked=true,Margin=new Padding(14,3,7,0),
-            ForeColor=Color.FromArgb(43,43,43)};
+            ForeColor=ToolbarInk};
         shape.CheckedChanged+=(sender,e)=>straighten=shape.Checked;
         palette.Controls.Add(shape);
-        palette.Controls.Add(new Label{Text="Shift — straight angles / square",AutoSize=true,ForeColor=Color.DimGray,Margin=new Padding(4,5,0,0)});
+        palette.Controls.Add(new Label{Text="Shift — straight angles / square",AutoSize=true,ForeColor=dark?Color.Silver:Color.DimGray,Margin=new Padding(4,5,0,0)});
         var topRow=new Panel{Dock=DockStyle.Fill};topRow.Controls.Add(tools);topRow.Controls.Add(actions);
         header.Controls.Add(topRow);header.Controls.Add(palette);
         canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
@@ -392,7 +429,7 @@ internal sealed class Editor : Form {
         };
         Controls.Add(canvas);Controls.Add(header);
     }
-    static GraphicsPath Round(Rectangle r,int radius) {
+    internal static GraphicsPath Round(Rectangle r,int radius) {
         var path=new GraphicsPath();
         int d=Math.Min(radius*2,Math.Min(r.Width,r.Height));
         if(d<=1){path.AddRectangle(r);return path;}
@@ -401,7 +438,7 @@ internal sealed class Editor : Form {
         path.CloseFigure();return path;
     }
     Button ColorButton(Color color,string label,Action action,int size,int gap){
-        var b=new Button{Width=size,Height=size,BackColor=Color.FromArgb(238,239,241),FlatStyle=FlatStyle.Flat,
+        var b=new Button{Width=size,Height=size,BackColor=ToolbarSurface,FlatStyle=FlatStyle.Flat,
             Margin=new Padding(0,0,gap,0),AccessibleName=label};
         b.FlatAppearance.BorderSize=0;
         b.Paint+=(sender,e)=>{e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var fill=new SolidBrush(color))e.Graphics.FillEllipse(fill,1,1,size-2,size-2);if(color==Color.White)e.Graphics.DrawEllipse(Pens.LightGray,1,1,size-2,size-2);};
@@ -415,15 +452,15 @@ internal sealed class Editor : Form {
     }
     void PaintIcon(Button button,Graphics g,string label,string glyph){
         var bounds=button.ClientRectangle;
-        g.Clear(Color.FromArgb(237,238,240));g.SmoothingMode=SmoothingMode.AntiAlias;
+        g.Clear(ToolbarSurface);g.SmoothingMode=SmoothingMode.AntiAlias;
         bool selected=(string)button.Tag==tool;
         bool hover=bounds.Contains(button.PointToClient(Cursor.Position));
         using(var path=Round(Rectangle.Inflate(bounds,-1,-1),6))
-            using(var brush=new SolidBrush(selected?Color.FromArgb(215,218,222):hover?Color.FromArgb(224,226,229):Color.FromArgb(233,234,236)))
+            using(var brush=new SolidBrush(dark?(selected||hover?ButtonSurface:ToolbarSurface):(selected?Color.FromArgb(215,218,222):hover?Color.FromArgb(224,226,229):Color.FromArgb(233,234,236))))
                 g.FillPath(brush,path);
         var state=g.Save();
         g.TranslateTransform((bounds.Width-16)/2f,(bounds.Height-16)/2f);
-        using(var pen=new Pen(Color.FromArgb(61,62,65),1.25f)){
+        using(var pen=new Pen(ToolbarInk,1.25f)){
             switch(label){
                 case "Pointer":g.DrawLines(pen,new[]{new Point(4,2),new Point(4,13),new Point(7,10),new Point(10,14),new Point(12,13),new Point(9,9),new Point(13,9),new Point(4,2)});break;
                 case "Pen":g.DrawLines(pen,new[]{new Point(3,13),new Point(4,9),new Point(11,2),new Point(14,5),new Point(7,12),new Point(3,13)});break;
@@ -441,13 +478,13 @@ internal sealed class Editor : Form {
                 case "Redo":
                     if(label=="Redo"){g.TranslateTransform(16,0);g.ScaleTransform(-1,1);}
                     g.DrawArc(pen,4,4,9,8,220,220);g.DrawLines(pen,new[]{new Point(6,2),new Point(3,5),new Point(7,6)});break;
-                default:TextRenderer.DrawText(g,glyph,Font,new Rectangle(0,0,16,16),Color.FromArgb(61,62,65),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);break;
+                default:TextRenderer.DrawText(g,glyph,Font,new Rectangle(0,0,16,16),ToolbarInk,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);break;
             }
         }
         g.Restore(state);
     }
     void PaintPill(Button button,Graphics g,Color surface){
-        g.Clear(Color.FromArgb(237,238,240));g.SmoothingMode=SmoothingMode.AntiAlias;
+        g.Clear(ToolbarSurface);g.SmoothingMode=SmoothingMode.AntiAlias;
         using(var path=Round(Rectangle.Inflate(button.ClientRectangle,-1,-1),7))
             using(var fill=new SolidBrush(surface))g.FillPath(fill,path);
         TextRenderer.DrawText(g,button.Text,Font,button.ClientRectangle,button.ForeColor,
@@ -456,10 +493,10 @@ internal sealed class Editor : Form {
     void AddAnnotation(Annotation annotation){annotations.Add(annotation);redo.Clear();canvas.Invalidate();}
     Button ToolButton(string label,Action action,bool primary){
         var b=new Button{Text=label,Height=23,Width=Math.Max(48,TextRenderer.MeasureText(label,Font).Width+14),AutoSize=false,FlatStyle=FlatStyle.Flat,Margin=new Padding(3,1,0,0),
-            BackColor=primary?Color.FromArgb(0,113,237):Color.FromArgb(227,228,231),
-            ForeColor=primary?Color.White:Color.FromArgb(29,35,43)};
+            BackColor=primary?Color.FromArgb(0,113,237):ButtonSurface,
+            ForeColor=primary?Color.White:ToolbarInk};
         b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>action();
-        b.Paint+=(sender,e)=>PaintPill(b,e.Graphics,primary?Color.FromArgb(0,113,237):Color.White);
+        b.Paint+=(sender,e)=>PaintPill(b,e.Graphics,primary?Color.FromArgb(0,113,237):(dark?ButtonSurface:Color.White));
         return b;
     }
     void UpdateToolButtons(){
