@@ -96,10 +96,11 @@ internal static class ClipImage {
 
 internal sealed class SettingsWindow : Form {
     readonly TableLayoutPanel fields=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoScroll=true,Padding=new Padding(18)};
-    internal SettingsWindow(string title,int height) {
+    internal SettingsWindow(string title,int height,bool dark=false) {
         Text=title;ClientSize=new Size(440,height);FormBorderStyle=FormBorderStyle.FixedDialog;
         MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",9);ShowInTaskbar=false;
+        if(dark){BackColor=Color.FromArgb(44,48,50);ForeColor=Color.Gainsboro;}
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,174));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         Controls.Add(fields);
@@ -108,7 +109,9 @@ internal sealed class SettingsWindow : Form {
         int row=fields.RowCount++;
         fields.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
         fields.Controls.Add(new Label{Text=title,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleRight},0,row);
-        control.Anchor=AnchorStyles.Left;fields.Controls.Add(control,1,row);
+        control.Anchor=AnchorStyles.Left;
+        if(control is ComboBox){control.BackColor=BackColor;control.ForeColor=ForeColor;}
+        fields.Controls.Add(control,1,row);
     }
     internal void Choice(string title,string[] values,int chosen,Action<int> change) {
         var box=new ComboBox{Width=174,DropDownStyle=ComboBoxStyle.DropDownList};
@@ -122,6 +125,38 @@ internal sealed class SettingsWindow : Form {
     internal void Info(string title,string value) {
         Add(title,new Label{Text=value,AutoSize=true});
     }
+    internal static string[] AlternativeShortcuts(string key){
+        return new[]{"Ctrl + Alt + "+key,"Ctrl + Shift + "+key,"Alt + Shift + "+key,Ui.Label("Disabled")};
+    }
+    internal static bool MatchesAlternative(int option,bool ctrl,bool alt,bool shift){
+        switch(option){
+            case 0:return ctrl && alt && !shift;
+            case 1:return ctrl && !alt && shift;
+            case 2:return !ctrl && alt && shift;
+            default:return false;
+        }
+    }
+    const string StartupKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    internal static bool StartsAtLogin(string name) {
+        using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupKey))
+            return key!=null && String.Equals(key.GetValue(name) as string,StartupCommand(),StringComparison.OrdinalIgnoreCase);
+    }
+    static string StartupCommand(){return "\""+Application.ExecutablePath+"\"";}
+    internal void StartAtLogin(string name) {
+        var box=new CheckBox{Text=Ui.Label("Start at sign-in"),Checked=StartsAtLogin(name),AutoSize=true};
+        box.Click+=(s,e)=>{
+            try{
+                using(var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupKey)){
+                    if(box.Checked)key.SetValue(name,StartupCommand());
+                    else key.DeleteValue(name,false);
+                }
+            }catch(Exception ex){
+                box.Checked=StartsAtLogin(name);
+                MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+        };
+        Add("",box);
+    }
     static string Key(string app){return @"Software\Better Tools\"+app;}
     internal static int Read(string app,string name,int fallback,int max) {
         object value=Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+Key(app),name,fallback);
@@ -129,5 +164,78 @@ internal sealed class SettingsWindow : Form {
     }
     internal static void Write(string app,string name,int value) {
         Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\"+Key(app),name,value);
+    }
+}
+
+internal static class Ui {
+    internal static readonly bool Russian=SettingsWindow.Read("Screenshot","UiLanguage",0,1)==1;
+    static readonly System.Collections.Generic.Dictionary<string,string> Translations=new System.Collections.Generic.Dictionary<string,string>{
+        {"Windows shortcut","Сочетание Windows"},
+        {"Alternative shortcut","Доп. сочетание"},
+        {"Disabled","Отключено"},
+        {"Settings…","Настройки…"},
+        {"Exit","Выход"},
+        {"Appearance","Оформление"},
+        {"Dark","Тёмное"},
+        {"Light","Светлое"},
+        {"Start at sign-in","Запускать при входе"},
+        {"Interface language (restart)","Язык интерфейса (перезапуск)"},
+        {"Better Screenshot Settings","Настройки Better Screenshot"},
+        {"Capture","Начать захват"},
+        {"Edit clipboard image","Редактировать изображение из буфера"},
+        {"Open image…","Открыть изображение…"},
+        {"Thumbnail position","Положение миниатюры"},
+        {"Bottom left","Снизу слева"},
+        {"Bottom right","Снизу справа"},
+        {"Top left","Сверху слева"},
+        {"Top right","Сверху справа"},
+        {"Show thumbnail for","Показывать миниатюру"},
+        {"3 seconds","3 сек"},
+        {"6 seconds","6 сек"},
+        {"10 seconds","10 сек"},
+        {"15 seconds","15 сек"},
+        {"Text recognition","Распознавание текста"},
+        {"Windows language","Язык Windows"},
+        {"English","Английский"},
+        {"Russian","Русский"},
+        {"Replace Windows shortcut","Заменять горячую клавишу"},
+        {"No text found.","Текст не найден."},
+        {"Screen Recording","Запись экрана"},
+        {"Stop","Стоп"},
+        {"Starting…","Запуск…"},
+        {"● Recording   ","● Запись   "},
+        {"Finishing…","Завершение…"},
+        {"Recording complete","Запись завершена"},
+        {"Play","Открыть видео"},
+        {"Copy file","Копировать файл"},
+        {"Save GIF…","Сохранить GIF…"},
+        {"MP4 saved and copied as a file.","MP4 сохранён и скопирован как файл."},
+        {"MP4 saved. Click Copy file to put it on the clipboard.","MP4 сохранён. Файл можно скопировать кнопкой ниже."},
+        {"Screenshot","Скриншот"},
+        {"Text","Текст"},
+        {"Record","Запись"},
+        {"Area","Область"},
+        {"Window","Окно"},
+        {"Screen","Экран"},
+        {"Esc — cancel","Esc — отмена"},
+        {"Mic on","Мик. вкл."},
+        {"Mic off","Мик. выкл."},
+        {"Click to edit","Клик для правки"},
+        {"✓ Copied","✓ Скопировано"},
+        {"Screenshot Editor","Редактор скриншота"},
+        {"Copy","Копировать"},
+        {"Save…","Сохранить…"},
+        {"Thin","Тонко"},
+        {"Medium","Средне"},
+        {"Thick","Толсто"},
+        {"Straighten shapes","Выпрямлять фигуры"},
+        {"Shift — straight angles / square","Shift — ровный угол / квадрат"},
+        {"Annotation","Аннотация"},
+        {"Add","Добавить"},
+        {"Hotkeys unavailable. Capture from the tray.","Сочетания недоступны. Запустите захват через трей."},
+    };
+    internal static string Label(string key){
+        string value;
+        return Russian && Translations.TryGetValue(key,out value)?value:key;
     }
 }

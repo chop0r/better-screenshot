@@ -1,55 +1,75 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class CaptureTray : Form {
     readonly NotifyIcon tray=new NotifyIcon();
     readonly Shortcut shortcut;
+    int alternative=SettingsWindow.Read("Screenshot","Alternative",0,3);
     bool replace=SettingsWindow.Read("Screenshot","ReplaceShortcut",1,1)==1;
     SettingsWindow settings;
     bool busy;
-    internal CaptureTray() {
+    internal CaptureTray(bool preview=false) {
         var menu=new ContextMenuStrip();
-        menu.Items.Add("Capture",null,(s,e)=>TakeCapture());
-        menu.Items.Add("Edit clipboard image",null,(s,e)=>{
+        menu.Items.Add(Ui.Label("Capture"),null,(s,e)=>TakeCapture());
+        menu.Items.Add(Ui.Label("Edit clipboard image"),null,(s,e)=>{
             try {using(var bitmap=ClipImage.Read(Clipboard.GetDataObject()))if(bitmap!=null)new Editor(new Bitmap(bitmap)).Show();}
             catch(Exception ex){MessageBox.Show(ex.Message,"Better Screenshot");}
         });
-        menu.Items.Add("Settings…",null,(s,e)=>OpenSettings());
-        menu.Items.Add("Exit",null,(s,e)=>Application.ExitThread());
+        menu.Items.Add(Ui.Label("Open image…"),null,(s,e)=>{
+            using(var dialog=new OpenFileDialog{Filter="Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff;*.tif"}){
+                if(dialog.ShowDialog()!=DialogResult.OK)return;
+                try{using(var bitmap=new Bitmap(dialog.FileName))new Editor(new Bitmap(bitmap)).Show();}
+                catch(Exception ex){MessageBox.Show(ex.Message,"Better Screenshot");}
+            }
+        });
+        menu.Items.Add(Ui.Label("Settings…"),null,(s,e)=>OpenSettings());
+        menu.Items.Add(Ui.Label("Exit"),null,(s,e)=>Application.ExitThread());
+        if(preview)return;
         tray.Text="Better Screenshot";tray.Icon=SystemIcons.Information;tray.ContextMenuStrip=menu;tray.Visible=true;
         tray.DoubleClick+=(s,e)=>TakeCapture();
         var handle=Handle;
         shortcut=new Shortcut(this,(key,win)=>{
             if(key!='S')return false;
             bool shift=Native.Down(0x10),ctrl=Native.Down(0x11),alt=Native.Down(0x12);
-            return (replace && win && shift && !ctrl && !alt)||(!win && ctrl && alt && !shift);
+            return (replace && win && shift && !ctrl && !alt)||(!win && SettingsWindow.MatchesAlternative(alternative,ctrl,alt,shift));
         },key=>TakeCapture());
-        if(!shortcut.Installed)tray.ShowBalloonTip(5000,"Better Screenshot","Hotkeys unavailable. Capture from the tray.",ToolTipIcon.Warning);
+        if(!shortcut.Installed)tray.ShowBalloonTip(5000,"Better Screenshot",Ui.Label("Hotkeys unavailable. Capture from the tray."),ToolTipIcon.Warning);
     }
     void OpenSettings() {
         if(settings!=null && !settings.IsDisposed){settings.Activate();return;}
-        settings=new SettingsWindow("Better Screenshot Settings",186);
-        settings.Info("Capture shortcut","Win + Shift + S / Ctrl + Alt + S");
-        settings.Choice("Thumbnail position",new[]{"Bottom left","Bottom right","Top left","Top right"},
+        settings=new SettingsWindow(Ui.Label("Better Screenshot Settings"),321,SettingsWindow.Read("Screenshot","Dark",0,1)==1);
+        settings.Info(Ui.Label("Windows shortcut"),"Win + Shift + S");
+        settings.Choice(Ui.Label("Alternative shortcut"),SettingsWindow.AlternativeShortcuts("S"),alternative,v=>{
+            alternative=v;SettingsWindow.Write("Screenshot","Alternative",v);
+        });
+        settings.Choice(Ui.Label("Thumbnail position"),new[]{Ui.Label("Bottom left"),Ui.Label("Bottom right"),Ui.Label("Top left"),Ui.Label("Top right")},
             SettingsWindow.Read("Screenshot","Corner",1,3),v=>SettingsWindow.Write("Screenshot","Corner",v));
-        settings.Choice("Show thumbnail for",new[]{"3 seconds","6 seconds","10 seconds"},
-            SettingsWindow.Read("Screenshot","Duration",1,2),v=>SettingsWindow.Write("Screenshot","Duration",v));
-        settings.Choice("Appearance",new[]{"Light","Dark"},
+        settings.Choice(Ui.Label("Show thumbnail for"),new[]{Ui.Label("3 seconds"),Ui.Label("6 seconds"),Ui.Label("10 seconds"),Ui.Label("15 seconds")},
+            SettingsWindow.Read("Screenshot","Duration",1,3),v=>SettingsWindow.Write("Screenshot","Duration",v));
+        settings.Choice(Ui.Label("Appearance"),new[]{Ui.Label("Light"),Ui.Label("Dark")},
             SettingsWindow.Read("Screenshot","Dark",0,1),v=>SettingsWindow.Write("Screenshot","Dark",v));
-        settings.Toggle("Replace Windows shortcut",replace,v=>{
+        settings.Choice(Ui.Label("Text recognition"),new[]{Ui.Label("Windows language"),Ui.Label("English"),Ui.Label("Russian")},
+            SettingsWindow.Read("Screenshot","OcrLanguage",0,2),v=>SettingsWindow.Write("Screenshot","OcrLanguage",v));
+        settings.Toggle(Ui.Label("Replace Windows shortcut"),replace,v=>{
             replace=v;SettingsWindow.Write("Screenshot","ReplaceShortcut",v?1:0);
         });
+        settings.Choice(Ui.Label("Interface language (restart)"),new[]{"English","Русский"},Ui.Russian?1:0,
+            v=>SettingsWindow.Write("Screenshot","UiLanguage",v));
+        settings.StartAtLogin("Better Screenshot");
         settings.Show();
     }
-    void TakeCapture() {
+    async void TakeCapture() {
         if(busy)return;
         busy=true;
         try {
@@ -58,7 +78,20 @@ internal sealed class CaptureTray : Form {
                 using(var g=Graphics.FromImage(desktop))g.CopyFromScreen(screen.Location,Point.Empty,screen.Size,CopyPixelOperation.SourceCopy);
                 using(var picker=new Picker(desktop,screen)) {
                     if(picker.ShowDialog()!=DialogResult.OK || picker.Selection.Width<2 || picker.Selection.Height<2)return;
+                    if(picker.Purpose==2){
+                        var area=picker.Selection;area.Offset(screen.Location);
+                        await Task.Delay(150);
+                        using(var recording=new RecordingWindow(area,picker.Microphone))recording.ShowDialog();
+                        return;
+                    }
                     using(var image=desktop.Clone(picker.Selection,PixelFormat.Format32bppArgb)) {
+                        if(picker.Purpose==1){
+                            int language=SettingsWindow.Read("Screenshot","OcrLanguage",0,2);
+                            string text=await Task.Run(()=>ScreenText.Read(image,language));
+                            if(String.IsNullOrWhiteSpace(text))MessageBox.Show(Ui.Label("No text found."),"Better Screenshot");
+                            else Clipboard.SetText(text);
+                            return;
+                        }
                         ClipImage.Write(image);
                         new Preview(new Bitmap(image)).Show();
                     }
@@ -69,6 +102,243 @@ internal sealed class CaptureTray : Form {
     }
     protected override void Dispose(bool disposing) {
         if(disposing){if(shortcut!=null)shortcut.Dispose();tray.Dispose();}
+        base.Dispose(disposing);
+    }
+}
+
+internal static class ScreenText {
+    const string Script=@"
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Length -eq 1
+} | Select-Object -First 1
+function Wait-Result($operation,[type]$type) {
+    $task=$asTask.MakeGenericMethod($type).Invoke($null,@($operation))
+    $task.GetAwaiter().GetResult()
+}
+$fileType=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+$streamType=[Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+$decoderType=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+$bitmapType=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+$ocrType=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+$resultType=[Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime]
+if($env:BETTER_SCREENSHOT_OCR_LANGUAGE){
+    $languageType=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
+    $language=$languageType::new($env:BETTER_SCREENSHOT_OCR_LANGUAGE)
+    $engine=$ocrType::TryCreateFromLanguage($language)
+}else{
+    $engine=$ocrType::TryCreateFromUserProfileLanguages()
+}
+if(!$engine){throw 'No Windows OCR language is installed for your profile.'}
+$file=Wait-Result ($fileType::GetFileFromPathAsync($env:BETTER_SCREENSHOT_OCR_INPUT)) $fileType
+$stream=Wait-Result ($file.OpenReadAsync()) $streamType
+try {
+    $decoder=Wait-Result ($decoderType::CreateAsync($stream)) $decoderType
+    $bitmap=Wait-Result ($decoder.GetSoftwareBitmapAsync()) $bitmapType
+    try {
+        $result=Wait-Result ($engine.RecognizeAsync($bitmap)) $resultType
+        [Console]::Write(($result.Lines | ForEach-Object Text) -join [Environment]::NewLine)
+    } finally {$bitmap.Dispose()}
+} finally {$stream.Dispose()}
+";
+    internal static string Read(Bitmap image,int language) {
+        string path=Path.Combine(Path.GetTempPath(),"BetterScreenshot-"+Guid.NewGuid().ToString("N")+".png");
+        try {
+            double scale=Math.Min(1,2400.0/Math.Max(image.Width,image.Height));
+            using(var bitmap=new Bitmap(image,Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale))))
+                bitmap.Save(path,ImageFormat.Png);
+            var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
+                "-NoProfile -NonInteractive -EncodedCommand "+Convert.ToBase64String(Encoding.Unicode.GetBytes(Script))){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+            };
+            info.EnvironmentVariables["BETTER_SCREENSHOT_OCR_INPUT"]=path;
+            info.EnvironmentVariables["BETTER_SCREENSHOT_OCR_LANGUAGE"]=new[]{"","en-US","ru"}[language];
+            using(var process=Process.Start(info)){
+                var output=process.StandardOutput.ReadToEndAsync();
+                var error=process.StandardError.ReadToEndAsync();
+                if(!process.WaitForExit(30000)){process.Kill();throw new TimeoutException("Windows OCR timed out.");}
+                if(process.ExitCode!=0)throw new InvalidOperationException(error.Result.Trim());
+                return output.Result.Trim();
+            }
+        }finally{if(File.Exists(path))File.Delete(path);}
+    }
+}
+
+internal sealed class RecordingWindow : Form {
+    readonly Label status=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(8,0,0,0)};
+    readonly Button stop=new Button{Text=Ui.Label("Stop"),Dock=DockStyle.Right,Width=76};
+    readonly System.Windows.Forms.Timer clock=new System.Windows.Forms.Timer{Interval=250};
+    readonly Stopwatch elapsed=new Stopwatch();
+    readonly Rectangle area;
+    readonly bool microphone;
+    Process process;
+    Task<string> errors;
+    string video;
+    bool stopping,quitting;
+    internal RecordingWindow(Rectangle area,bool microphone) {
+        this.area=area;this.microphone=microphone;
+        status.Text=Ui.Label("Starting…");
+        Text=Ui.Label("Screen Recording");ClientSize=new Size(255,42);StartPosition=FormStartPosition.Manual;
+        FormBorderStyle=FormBorderStyle.FixedToolWindow;TopMost=true;ShowInTaskbar=false;
+        var work=Screen.FromRectangle(area).WorkingArea;
+        Location=new Point(work.Right-Width-10,work.Bottom-Height-10);
+        // Keep the floating control outside the recording even for full-screen captures.
+        if(OperatingSystemBuild()>=19041)SetWindowDisplayAffinity(Handle,0x11);
+        Controls.Add(status);Controls.Add(stop);
+        stop.Click+=(s,e)=>StopRecording();
+        Shown+=(s,e)=>StartRecording();
+        clock.Tick+=(s,e)=>{
+            status.Text=Ui.Label("● Recording   ")+elapsed.Elapsed.ToString(@"mm\:ss");
+            if(process!=null && process.HasExited)StopRecording();
+        };
+    }
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window,uint affinity);
+    static int OperatingSystemBuild(){
+        using(var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion")){
+            int number;
+            return key!=null && Int32.TryParse(key.GetValue("CurrentBuildNumber") as string,out number)?number:0;
+        }
+    }
+    static string LocateFfmpeg(){
+        var dirs=new[]{AppDomain.CurrentDomain.BaseDirectory}
+            .Concat((Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator));
+        foreach(var dir in dirs){
+            string path=dir.Trim().Trim('"');
+            if(path.Length==0 || !Path.IsPathRooted(path))continue;
+            string candidate=Path.Combine(path,"ffmpeg.exe");
+            if(File.Exists(candidate))return candidate;
+        }
+        throw new FileNotFoundException("Screen recording needs ffmpeg.exe next to BetterScreenshot.exe or on PATH.");
+    }
+    static string Quote(string path){return "\""+path+"\"";}
+    static Process Run(string args,bool input){
+        return Process.Start(new ProcessStartInfo(LocateFfmpeg(),args){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=input,RedirectStandardError=true
+        });
+    }
+    internal static string InputArguments(Rectangle area,Point origin){
+        return String.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "-f gdigrab -framerate 30 -offset_x {0} -offset_y {1} -video_size {2}x{3} -i desktop",
+            area.X-origin.X,area.Y-origin.Y,area.Width,area.Height);
+    }
+    static string LocateMicrophone(){
+        using(var probe=Run("-hide_banner -list_devices true -f dshow -i dummy",false)){
+            var output=probe.StandardError.ReadToEndAsync();
+            if(!probe.WaitForExit(5000)){probe.Kill();throw new TimeoutException("Microphone detection timed out.");}
+            var audio=System.Text.RegularExpressions.Regex.Match(output.Result,"\"([^\"\\r\\n]+)\" \\(audio\\)");
+            if(!audio.Success)throw new InvalidOperationException("FFmpeg did not find a DirectShow audio input.");
+            return audio.Groups[1].Value;
+        }
+    }
+    async void StartRecording(){
+        try{
+            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Better Screenshot","Recordings");
+            Directory.CreateDirectory(folder);
+            video=Path.Combine(folder,"Recording-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".mp4");
+            var arguments=InputArguments(area,Screen.PrimaryScreen.Bounds.Location);
+            if(microphone){
+                string device=await Task.Run(()=>LocateMicrophone());
+                if(IsDisposed)return;
+                arguments+=" -thread_queue_size 512 -f dshow -i "+Quote("audio="+device)+" -c:a aac";
+            }
+            process=Run("-hide_banner -loglevel error "+arguments+
+                " -vf pad=ceil(iw/2)*2:ceil(ih/2)*2 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -movflags +faststart "+Quote(video),true);
+            errors=process.StandardError.ReadToEndAsync();
+            elapsed.Start();
+            clock.Start();
+        }catch(Exception ex){
+            MessageBox.Show(this,ex.Message,Text);
+            quitting=true;
+            Close();
+        }
+    }
+    async void StopRecording(){
+        if(stopping || process==null)return;
+        stopping=true;
+        clock.Stop();
+        stop.Enabled=false;
+        status.Text=Ui.Label("Finishing…");
+        try{
+            if(!process.HasExited){
+                try{process.StandardInput.WriteLine("q");process.StandardInput.Flush();}
+                catch(IOException){}
+            }
+            if(!await Task.Run(()=>process.WaitForExit(12000))){
+                if(!process.HasExited)process.Kill();
+                throw new TimeoutException("The recording did not finish in time.");
+            }
+            string error=await errors;
+            if(process.ExitCode!=0 || !File.Exists(video) || new FileInfo(video).Length==0)
+                throw new InvalidOperationException(String.IsNullOrWhiteSpace(error)?"No video was recorded.":error.Trim());
+            bool copied;
+            try{CopyFile(video);copied=true;}catch(ExternalException){copied=false;}
+            Hide();
+            using(var result=new Form{Text=Ui.Label("Recording complete"),Width=470,Height=136,
+                FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,MinimizeBox=false}){
+                var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=42,Padding=new Padding(8)};
+                var play=new Button{Text=Ui.Label("Play"),AutoSize=true};
+                var copy=new Button{Text=Ui.Label("Copy file"),AutoSize=true};
+                var gif=new Button{Text=Ui.Label("Save GIF…"),AutoSize=true};
+                play.Click+=(s,e)=>TryAction(result,()=>Process.Start(new ProcessStartInfo(video){UseShellExecute=true}));
+                copy.Click+=(s,e)=>TryAction(result,()=>CopyFile(video));
+                gif.Click+=async(s,e)=>{
+                    using(var dialog=new SaveFileDialog{Filter="GIF image|*.gif",FileName="Recording.gif"}){
+                        if(dialog.ShowDialog(result)!=DialogResult.OK)return;
+                        gif.Enabled=false;
+                        try{await Task.Run(()=>ExportGif(video,dialog.FileName));}
+                        catch(Exception ex){MessageBox.Show(result,ex.Message,result.Text);}
+                        finally{gif.Enabled=true;}
+                    }
+                };
+                actions.Controls.AddRange(new Control[]{play,copy,gif});
+                result.Controls.Add(new Label{Dock=DockStyle.Fill,Text=copied?Ui.Label("MP4 saved and copied as a file."):Ui.Label("MP4 saved. Click Copy file to put it on the clipboard."),Padding=new Padding(12)});
+                result.Controls.Add(actions);
+                result.ShowDialog();
+            }
+        }catch(Exception ex){MessageBox.Show(this,ex.Message,Text);}
+        finally{
+            quitting=true;
+            Close();
+        }
+    }
+    static void CopyFile(string path){
+        var paths=new System.Collections.Specialized.StringCollection();
+        paths.Add(path);Clipboard.SetFileDropList(paths);
+    }
+    static void TryAction(Form owner,Action action){
+        try{action();}catch(Exception ex){MessageBox.Show(owner,ex.Message,owner.Text);}
+    }
+    static void ExportGif(string source,string output){
+        string temp=Path.Combine(Path.GetDirectoryName(output),Guid.NewGuid().ToString("N")+".gif");
+        try{
+            using(var child=Run("-hide_banner -loglevel error -i "+Quote(source)+
+                " -vf fps=10,scale=640:-1:flags=lanczos -loop 0 "+Quote(temp),false)){
+                var error=child.StandardError.ReadToEnd();
+                child.WaitForExit();
+                if(child.ExitCode!=0)throw new InvalidOperationException(error.Trim());
+            }
+            if(File.Exists(output))File.Replace(temp,output,null);
+            else File.Move(temp,output);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e){
+        if(!quitting && process!=null && e.CloseReason==CloseReason.UserClosing){
+            e.Cancel=true;BeginInvoke((Action)StopRecording);
+        }
+        base.OnFormClosing(e);
+    }
+    protected override void Dispose(bool disposing){
+        if(disposing){
+            clock.Dispose();
+            if(process!=null){
+                try{if(!process.HasExited)process.Kill();}
+                catch(InvalidOperationException){}
+                finally{process.Dispose();}
+            }
+        }
         base.Dispose(disposing);
     }
 }
@@ -88,6 +358,8 @@ internal sealed class Picker : Form {
     Point start;
     bool drag;
     int mode;
+    internal int Purpose{get;private set;}
+    internal bool Microphone{get;private set;}
     readonly bool dark=SettingsWindow.Read("Screenshot","Dark",0,1)==1;
     internal Rectangle Selection{get;private set;}
     internal Picker(Bitmap desktop,Rectangle screen) {
@@ -115,13 +387,16 @@ internal sealed class Picker : Form {
         }
         Invalidate();
     }
+    static readonly string[] PurposeLabels={"Screenshot","Text","Record"};
+    const int PurposeWidth=72;
     static readonly string[] ModeLabels={"Area","Window","Screen"};
-    static readonly int[] ModeWidths={40,60,55};
+    static readonly int[] ModeWidths={56,49,50};
 
     Rectangle ToolbarBounds(Point pointer) {
         var monitor=Local(Screen.FromPoint(new Point(pointer.X+screen.X,pointer.Y+screen.Y)).Bounds);
         if(monitor.IsEmpty)monitor=ClientRectangle;
-        return new Rectangle(monitor.X+(monitor.Width-268)/2,monitor.Y+68,268,34);
+        int width=Purpose==2?558:500;
+        return new Rectangle(monitor.X+(monitor.Width-width)/2,monitor.Y+68,width,40);
     }
 
     static void FillRounded(Graphics graphics, Rectangle bounds, int radius, Color color) {
@@ -138,11 +413,17 @@ internal sealed class Picker : Form {
     }
 
     Rectangle ModeBounds(Rectangle toolbar, int index) {
-        int left=toolbar.X+16;
+        int left=toolbar.X+240;
         for(int i=0;i<index;i++)left+=ModeWidths[i];
-        return new Rectangle(left,toolbar.Y+7,ModeWidths[index],20);
+        return new Rectangle(left,toolbar.Y+10,ModeWidths[index],20);
     }
 
+    static Rectangle PurposeBounds(Rectangle toolbar,int index) {
+        return new Rectangle(toolbar.X+12+PurposeWidth*index,toolbar.Y+10,PurposeWidth,20);
+    }
+    static Rectangle MicBounds(Rectangle toolbar){
+        return new Rectangle(toolbar.X+407,toolbar.Y+10,47,20);
+    }
     void ChangeMode(int value, Point pointer) {
         mode=value;
         Selection=Rectangle.Empty;
@@ -156,7 +437,7 @@ internal sealed class Picker : Form {
         graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         if(Selection.Width>1 && Selection.Height>1){
             graphics.DrawImage(desktop,Selection,Selection,GraphicsUnit.Pixel);
-            using(var pen=new Pen(Color.FromArgb(0,122,255),2))
+            using(var pen=new Pen(Purpose==1?Color.LimeGreen:Purpose==2?Color.Tomato:Color.FromArgb(0,122,255),2))
                 graphics.DrawRectangle(pen,Selection.X+1,Selection.Y+1,Selection.Width-2,Selection.Height-2);
             if(mode==0){
                 string size=String.Format("{0} × {1}",Selection.Width,Selection.Height);
@@ -169,23 +450,46 @@ internal sealed class Picker : Form {
         if(drag)return;
         var toolbar=ToolbarBounds(PointToClient(Cursor.Position));
         FillRounded(graphics,toolbar,12,dark?Color.FromArgb(239,33,36,37):Color.FromArgb(210,172,198,211));
-        FillRounded(graphics,new Rectangle(toolbar.X+16,toolbar.Y+7,155,20),5,dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145));
+        FillRounded(graphics,new Rectangle(toolbar.X+240,toolbar.Y+10,155,20),5,dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145));
+        FillRounded(graphics,new Rectangle(toolbar.X+12,toolbar.Y+10,PurposeWidth*3,20),5,
+            dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145));
         using(var modeFont=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var hintFont=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel)){
             var alignment=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding;
+            for(int i=0;i<PurposeLabels.Length;i++){
+                var button=PurposeBounds(toolbar,i);
+                if(i==Purpose)FillRounded(graphics,button,5,dark?Color.FromArgb(110,115,121):Color.FromArgb(39,81,101));
+                TextRenderer.DrawText(graphics,Ui.Label(PurposeLabels[i]),modeFont,button,
+                    i==Purpose||dark?Color.White:Color.FromArgb(15,35,47),alignment);
+            }
             for(int i=0;i<ModeLabels.Length;i++){
                 var button=ModeBounds(toolbar,i);
                 if(i==mode)FillRounded(graphics,button,5,dark?Color.FromArgb(110,115,121):Color.FromArgb(39,81,101));
-                TextRenderer.DrawText(graphics,ModeLabels[i],modeFont,button,i==mode||dark?Color.White:Color.FromArgb(15,35,47),alignment);
+                TextRenderer.DrawText(graphics,Ui.Label(ModeLabels[i]),modeFont,button,i==mode||dark?Color.White:Color.FromArgb(15,35,47),alignment);
             }
-            var hint=new Rectangle(toolbar.X+177,toolbar.Y,82,toolbar.Height);
-            TextRenderer.DrawText(graphics,"Esc — cancel",hintFont,hint,dark?Color.Silver:Color.FromArgb(26,45,56),alignment);
+            if(Purpose==2){
+                var mic=MicBounds(toolbar);
+                FillRounded(graphics,mic,5,Microphone?(dark?Color.DimGray:Color.FromArgb(39,81,101)):
+                    (dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145)));
+                TextRenderer.DrawText(graphics,Microphone?Ui.Label("Mic on"):Ui.Label("Mic off"),hintFont,mic,
+                    Microphone||dark?Color.White:Color.FromArgb(15,35,47),alignment);
+            }
+            var hint=new Rectangle(toolbar.Right-91,toolbar.Y,82,toolbar.Height);
+            TextRenderer.DrawText(graphics,Ui.Label("Esc — cancel"),hintFont,hint,dark?Color.Silver:Color.FromArgb(26,45,56),alignment);
         }
     }
     protected override void OnMouseDown(MouseEventArgs e){
         if(e.Button!=MouseButtons.Left)return;
         var toolbar=ToolbarBounds(e.Location);
         if(toolbar.Contains(e.Location)){
+            if(Purpose==2 && MicBounds(toolbar).Contains(e.Location)){
+                Microphone=!Microphone;Invalidate();return;
+            }
+            for(int i=0;i<PurposeLabels.Length;i++){
+                if(PurposeBounds(toolbar,i).Contains(e.Location)){
+                    Purpose=i;Invalidate();return;
+                }
+            }
             for(int i=0;i<ModeLabels.Length;i++){
                 if(ModeBounds(toolbar,i).Contains(e.Location)){
                     ChangeMode(i,e.Location);
@@ -208,8 +512,12 @@ internal sealed class Picker : Form {
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
         if(key==Keys.Escape){DialogResult=DialogResult.Cancel;Close();return true;}
-        if(key==Keys.A||key==Keys.W||key==Keys.S){
-            if(!drag)ChangeMode(key==Keys.A?0:key==Keys.W?1:2,PointToClient(Cursor.Position));
+        if(key==Keys.T||key==Keys.R||key==Keys.S){
+            if(!drag){Purpose=key==Keys.T?1:key==Keys.R?2:0;Invalidate();}
+            return true;
+        }
+        if(key==Keys.D1||key==Keys.D2||key==Keys.D3||key==Keys.A||key==Keys.W){
+            if(!drag)ChangeMode(key==Keys.A||key==Keys.D1?0:key==Keys.W||key==Keys.D2?1:2,PointToClient(Cursor.Position));
             return true;
         }
         return base.ProcessCmdKey(ref msg,key);
@@ -229,7 +537,7 @@ internal sealed class Preview : Form {
         var area=Screen.FromPoint(Cursor.Position).WorkingArea;
         int corner=SettingsWindow.Read("Screenshot","Corner",1,3);
         Location=new Point(corner%2==0?area.Left+12:area.Right-Width-12,corner<2?area.Bottom-Height-12:area.Top+12);
-        timer.Interval=new[]{3000,6000,10000}[SettingsWindow.Read("Screenshot","Duration",1,2)];
+        timer.Interval=new[]{3000,6000,10000,15000}[SettingsWindow.Read("Screenshot","Duration",1,3)];
         timer.Tick+=(s,e)=>Close();
         Shown+=(s,e)=>{if(!hover)timer.Start();};
         MouseEnter+=(s,e)=>{hover=true;timer.Stop();Invalidate();};
@@ -243,7 +551,7 @@ internal sealed class Preview : Form {
         e.Graphics.DrawImage(image,(Width-width)/2,(Height-height)/2,width,height);
         var footer=new Rectangle(0,Height-21,Width,21);
         using(var fill=new SolidBrush(Color.FromArgb(150,0,0,0)))e.Graphics.FillRectangle(fill,footer);
-        TextRenderer.DrawText(e.Graphics,hover?"Click to edit":"✓ Copied",Font,footer,Color.White,
+        TextRenderer.DrawText(e.Graphics,hover?Ui.Label("Click to edit"):Ui.Label("✓ Copied"),Font,footer,Color.White,
             TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
     }
     protected override bool ShowWithoutActivation{get{return true;}}
@@ -263,6 +571,35 @@ internal sealed class Annotation {
                 (int)Math.Ceiling(Math.Max(a.X,b.X)),(int)Math.Ceiling(Math.Max(a.Y,b.Y))));
     }
     internal readonly List<PointF> Points=new List<PointF>();
+    internal Annotation Shift(PointF delta){
+        var shifted=new Annotation{Tool=Tool,Text=Text,Ink=Ink,Stroke=Stroke,Number=Number};
+        foreach(var point in Points)shifted.Points.Add(new PointF(point.X+delta.X,point.Y+delta.Y));
+        return shifted;
+    }
+    internal RectangleF Bounds(Graphics graphics){
+        var point=Points[0];
+        if(Tool=="Step")return new RectangleF(point.X-13,point.Y-13,26,26);
+        if(Tool=="Text"){
+            using(var font=new Font("Segoe UI",24,FontStyle.Bold,GraphicsUnit.Pixel))
+                return new RectangleF(point,graphics.MeasureString(Text,font));
+        }
+        var bounds=RectangleF.FromLTRB(Points.Min(p=>p.X),Points.Min(p=>p.Y),Points.Max(p=>p.X),Points.Max(p=>p.Y));
+        bounds.Inflate(Math.Max(4,Stroke),Math.Max(4,Stroke));
+        return bounds;
+    }
+    internal bool Hit(PointF point,Graphics graphics){
+        if(!Bounds(graphics).Contains(point))return false;
+        if(Tool!="Pen" && Tool!="Highlighter" && Tool!="Line" && Tool!="Arrow")return true;
+        float tolerance=Math.Max(6,Tool=="Highlighter"?Stroke*1.5f:Stroke);
+        for(int i=1;i<Points.Count;i++){
+            var a=Points[i-1];var b=Points[i];
+            float dx=b.X-a.X,dy=b.Y-a.Y,length=dx*dx+dy*dy;
+            float t=length==0?0:Math.Max(0,Math.Min(1,((point.X-a.X)*dx+(point.Y-a.Y)*dy)/length));
+            float x=point.X-a.X-t*dx,y=point.Y-a.Y-t*dy;
+            if(x*x+y*y<=tolerance*tolerance)return true;
+        }
+        return false;
+    }
     internal void Draw(Graphics g,Bitmap source){
         if(Points.Count==0)return;
         var a=Points[0];var b=Points[Points.Count-1];
@@ -309,7 +646,11 @@ internal sealed class Editor : Form {
     Color ToolbarInk{get{return dark?Color.Gainsboro:Color.FromArgb(61,62,65);}}
     Color ButtonSurface{get{return dark?Color.FromArgb(72,75,78):Color.FromArgb(227,228,231);}}
     readonly List<Annotation> annotations=new List<Annotation>();
-    readonly Stack<Annotation> redo=new Stack<Annotation>();
+    sealed class Edit {
+        internal readonly Action Apply,Revert;
+        internal Edit(Action apply,Action revert){Apply=apply;Revert=revert;}
+    }
+    readonly Stack<Edit> undo=new Stack<Edit>(),redo=new Stack<Edit>();
     readonly ToolTip tips=new ToolTip();
     readonly Panel canvas=new CanvasPanel();
     string tool="Pointer";
@@ -317,18 +658,19 @@ internal sealed class Editor : Form {
     Color ink=Color.OrangeRed;
     float stroke=5;
     readonly List<Button> toolButtons=new List<Button>();
-    Annotation active;
+    Annotation active,selected,moveStart;
+    PointF mouseStart;
     internal Editor(Bitmap image){
-        this.image=image;Text="Screenshot Editor";Width=986;Height=900;KeyPreview=true;
+        this.image=image;Text=Ui.Label("Screenshot Editor");Width=986;Height=900;KeyPreview=true;
         FormBorderStyle=FormBorderStyle.Sizable;
         BackColor=Color.FromArgb(33,33,33);
         StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",9);MinimumSize=new Size(650,390);
         var header=new Panel{Dock=DockStyle.Top,Height=70,BackColor=ToolbarSurface};
         var tools=new FlowLayoutPanel{Dock=DockStyle.Fill,Height=31,Padding=new Padding(10,3,0,0),WrapContents=false};
-        var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=208,Height=34,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
-        actions.Controls.Add(ToolButton("Copy",Copy,true));
-        actions.Controls.Add(ToolButton("Save…",Save,false));
+        var actions=new FlowLayoutPanel{Dock=DockStyle.Right,Width=Ui.Russian?240:208,Height=34,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,3,6,0),WrapContents=false};
+        actions.Controls.Add(ToolButton(Ui.Label("Copy"),Copy,true));
+        actions.Controls.Add(ToolButton(Ui.Label("Save…"),Save,false));
         actions.Controls.Add(IconButton("↪","Redo",Redo));
         actions.Controls.Add(IconButton("↶","Undo",Undo));
         foreach(var entry in new[]{"↖|Pointer","✎|Pen","▱|Highlighter","╱|Line","↗|Arrow","□|Rectangle","○|Oval","Aa|Text","①|Step","▦|Mosaic","⌗|Crop"}){
@@ -359,7 +701,7 @@ internal sealed class Editor : Form {
         palette.Controls.Add(custom);
         foreach(var width in new[]{2,5,9}){
             int selectedWidth=width;
-            var weight=ToolButton(width==2?"Thin":width==5?"Medium":"Thick",()=>{
+            var weight=ToolButton(width==2?Ui.Label("Thin"):width==5?Ui.Label("Medium"):Ui.Label("Thick"),()=>{
                 stroke=selectedWidth;
                 foreach(var c in palette.Controls.OfType<Button>()) if(c.Tag is int)c.Invalidate();
             },false);
@@ -367,11 +709,11 @@ internal sealed class Editor : Form {
             weight.Paint+=(sender,e)=>PaintPill(weight,e.Graphics,stroke==selectedWidth?(dark?Color.DimGray:Color.White):ButtonSurface);
             palette.Controls.Add(weight);
         }
-        var shape=new CheckBox{Text="Straighten shapes",AutoSize=true,Checked=true,Margin=new Padding(14,3,7,0),
+        var shape=new CheckBox{Text=Ui.Label("Straighten shapes"),AutoSize=true,Checked=true,Margin=new Padding(14,3,7,0),
             ForeColor=ToolbarInk};
         shape.CheckedChanged+=(sender,e)=>straighten=shape.Checked;
         palette.Controls.Add(shape);
-        palette.Controls.Add(new Label{Text="Shift — straight angles / square",AutoSize=true,ForeColor=dark?Color.Silver:Color.DimGray,Margin=new Padding(4,5,0,0)});
+        palette.Controls.Add(new Label{Text=Ui.Label("Shift — straight angles / square"),AutoSize=true,ForeColor=dark?Color.Silver:Color.DimGray,Margin=new Padding(4,5,0,0)});
         var topRow=new Panel{Dock=DockStyle.Fill};topRow.Controls.Add(tools);topRow.Controls.Add(actions);
         header.Controls.Add(topRow);header.Controls.Add(palette);
         canvas.Dock=DockStyle.Fill;canvas.BackColor=Color.FromArgb(32,32,32);
@@ -387,6 +729,11 @@ internal sealed class Editor : Form {
             e.Graphics.TranslateTransform(-viewport.X,-viewport.Y);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             foreach(var op in annotations)op.Draw(e.Graphics,image);
+            if(selected!=null){
+                var outline=selected.Bounds(e.Graphics);
+                using(var pen=new Pen(Color.DeepSkyBlue,1.5f){DashStyle=DashStyle.Dash})
+                    e.Graphics.DrawRectangle(pen,outline.X,outline.Y,outline.Width,outline.Height);
+            }
             if(active!=null){
                 if(active.Tool=="Crop"){
                     using(var outline=new Pen(Color.DeepSkyBlue,2){DashStyle=DashStyle.Dash})
@@ -397,7 +744,16 @@ internal sealed class Editor : Form {
         };
         canvas.Resize+=(s,e)=>canvas.Invalidate();
         canvas.MouseDown+=(s,e)=>{
-            if(e.Button!=MouseButtons.Left || tool=="Pointer" || !ImageRect().Contains(e.Location))return;
+            if(e.Button!=MouseButtons.Left || !ImageRect().Contains(e.Location))return;
+            if(tool=="Pointer"){
+                mouseStart=ImagePoint(e.Location);
+                using(var graphics=canvas.CreateGraphics())selected=annotations.LastOrDefault(op=>op.Tool!="Crop" && op.Hit(mouseStart,graphics));
+                moveStart=selected;
+                canvas.Capture=selected!=null;
+                canvas.Invalidate();
+                return;
+            }
+            selected=null;
             if(tool=="Step"){
                 var op=new Annotation{Tool=tool,Ink=ink,Number=annotations.Count(x=>x.Tool=="Step")+1};
                 op.Points.Add(ImagePoint(e.Location));AddAnnotation(op);return;
@@ -413,12 +769,31 @@ internal sealed class Editor : Form {
             active=new Annotation{Tool=tool,Ink=ink,Stroke=stroke};active.Points.Add(ImagePoint(e.Location));canvas.Capture=true;
         };
         canvas.MouseMove+=(s,e)=>{
+            if(moveStart!=null){
+                var point=ImagePoint(e.Location);
+                int index=annotations.IndexOf(selected);
+                var delta=new PointF(point.X-mouseStart.X,point.Y-mouseStart.Y);
+                selected=delta.IsEmpty?moveStart:moveStart.Shift(delta);
+                annotations[index]=selected;
+                canvas.Invalidate();
+                return;
+            }
             if(active==null)return;
             var p=Constrain(active,ImagePoint(e.Location));
             if(active.Tool!="Pen" && active.Tool!="Highlighter" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
             canvas.Invalidate();
         };
         canvas.MouseUp+=(s,e)=>{
+            if(moveStart!=null){
+                var before=moveStart;var after=selected;
+                moveStart=null;
+                canvas.Capture=false;
+                if(before!=after){
+                    int index=annotations.IndexOf(after);
+                    Commit(new Edit(()=>annotations[index]=after,()=>annotations[index]=before));
+                }
+                return;
+            }
             if(active==null)return;
             active.Points.Add(Constrain(active,ImagePoint(e.Location)));
             if((active.Tool!="Crop" && active.Tool!="Mosaic") || (active.Region(image).Width>1 && active.Region(image).Height>1)){
@@ -490,7 +865,22 @@ internal sealed class Editor : Form {
         TextRenderer.DrawText(g,button.Text,Font,button.ClientRectangle,button.ForeColor,
             TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
     }
-    void AddAnnotation(Annotation annotation){annotations.Add(annotation);redo.Clear();canvas.Invalidate();}
+    void Commit(Edit edit){
+        edit.Apply();undo.Push(edit);redo.Clear();canvas.Invalidate();
+    }
+    void AddAnnotation(Annotation annotation){
+        int index=annotations.Count;
+        var raw=annotation.Original??annotation;
+        Commit(new Edit(()=>annotations.Insert(index,raw),()=>annotations.RemoveAt(index)));
+        if(raw!=annotation)Commit(new Edit(()=>annotations[index]=annotation,()=>annotations[index]=raw));
+    }
+    void DeleteSelection(){
+        if(selected==null || moveStart!=null)return;
+        var annotation=selected;
+        int index=annotations.IndexOf(annotation);
+        selected=null;
+        Commit(new Edit(()=>annotations.RemoveAt(index),()=>annotations.Insert(index,annotation)));
+    }
     Button ToolButton(string label,Action action,bool primary){
         var b=new Button{Text=label,Height=23,Width=Math.Max(48,TextRenderer.MeasureText(label,Font).Width+14),AutoSize=false,FlatStyle=FlatStyle.Flat,Margin=new Padding(3,1,0,0),
             BackColor=primary?Color.FromArgb(0,113,237):ButtonSurface,
@@ -574,9 +964,9 @@ internal sealed class Editor : Form {
         return result;
     }
     string AskText(){
-        using(var form=new Form{Text="Annotation",Width=390,Height=145,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false}){
+        using(var form=new Form{Text=Ui.Label("Annotation"),Width=390,Height=145,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false}){
             var input=new TextBox{Dock=DockStyle.Top};
-            var ok=new Button{Text="Add",Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
+            var ok=new Button{Text=Ui.Label("Add"),Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
             form.Controls.Add(input);form.Controls.Add(ok);form.AcceptButton=ok;
             return form.ShowDialog(this)==DialogResult.OK?input.Text:null;
         }
@@ -590,15 +980,15 @@ internal sealed class Editor : Form {
         using(result)return result.Clone(view,PixelFormat.Format32bppArgb);
     }
     void Undo(){
-        if(annotations.Count==0)return;
-        int last=annotations.Count-1;var op=annotations[last];redo.Push(op);
-        if(op.Original!=null)annotations[last]=op.Original;else annotations.RemoveAt(last);
+        if(undo.Count==0 || moveStart!=null)return;
+        selected=null;
+        var edit=undo.Pop();edit.Revert();redo.Push(edit);
         canvas.Invalidate();
     }
     void Redo(){
-        if(redo.Count==0)return;
-        var op=redo.Pop();int last=annotations.Count-1;
-        if(last>=0 && op.Original==annotations[last])annotations[last]=op;else annotations.Add(op);
+        if(redo.Count==0 || moveStart!=null)return;
+        selected=null;
+        var edit=redo.Pop();edit.Apply();undo.Push(edit);
         canvas.Invalidate();
     }
     void Copy(){try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}}
@@ -607,6 +997,16 @@ internal sealed class Editor : Form {
             if(dialog.ShowDialog(this)==DialogResult.OK)try{using(var bitmap=Render(image,annotations))bitmap.Save(dialog.FileName,ImageFormat.Png);}catch(Exception e){MessageBox.Show(this,e.Message,Text);}
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
+        if(key==Keys.Delete && selected!=null){DeleteSelection();return true;}
+        if(key==Keys.Escape){
+            if(moveStart!=null){
+                annotations[annotations.IndexOf(selected)]=moveStart;
+                selected=moveStart;moveStart=null;canvas.Capture=false;canvas.Invalidate();
+            }else if(active!=null){active=null;canvas.Capture=false;canvas.Invalidate();}
+            else if(selected!=null){selected=null;canvas.Invalidate();}
+            else Close();
+            return true;
+        }
         if(key==(Keys.Control|Keys.Z)){Undo();return true;}
         if(key==(Keys.Control|Keys.Y)||key==(Keys.Control|Keys.Shift|Keys.Z)){Redo();return true;}
         if(key==(Keys.Control|Keys.C)){Copy();return true;}
