@@ -1,15 +1,23 @@
 # Better Screenshot
 
-Convenient screenshots for macOS, the way Windows does it: pick an area / window / screen, get a thumbnail in the corner and a simple editor; also screen recording and text recognition. Free and open source.
+Free, open-source screenshots, screen recording and on-device text recognition for macOS. Capture an area, window or screen and edit it from the corner thumbnail.
 
 **English** | [Русский](#русская-версия)
 
-![Editor](docs/screenshots/editor.jpg)
+![macOS editor with arrows, highlights and mosaic](docs/screenshots/macos-editor-annotations.png)
 
 | | |
 |---|---|
 | ![Capture: area / window / screen](docs/screenshots/capture.jpg) | ![Thumbnail in the corner](docs/screenshots/thumbnail.jpg) |
-| ![Settings](docs/screenshots/settings.png) | |
+| ![Settings](docs/screenshots/settings.png) | ![Recording controls](docs/screenshots/macos-recording-controls.png) |
+
+<a id="macos-recording-preview"></a>
+<details>
+<summary>Recording preview and GIF export · Просмотр записи и экспорт GIF</summary>
+
+![macOS recording player with Copy File and Save as GIF](docs/screenshots/macos-recording-preview.png)
+
+</details>
 
 ## Features
 
@@ -67,9 +75,11 @@ This project was created with the help of an AI assistant (Claude by Anthropic) 
 
 [↑ English](#better-screenshot)
 
-![Редактор](docs/screenshots/editor.jpg)
+![Редактор macOS со стрелкой, маркером и мозаикой](docs/screenshots/macos-editor-annotations.png)
 
-Удобные скриншоты для macOS, как в Windows: выбор области / окна / экрана, миниатюра в углу и простой редактор. Бесплатно и с открытым кодом.
+Бесплатные скриншоты, запись экрана и распознавание текста на macOS. Захвати область, окно или экран и открой редактор из миниатюры.
+
+[Просмотр записи и экспорт GIF](#macos-recording-preview)
 
 ## Возможности
 
