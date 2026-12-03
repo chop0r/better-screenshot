@@ -203,6 +203,7 @@ internal static class Ui {
         {"Screen Recording","Запись экрана"},
         {"Stop","Стоп"},
         {"Starting…","Запуск…"},
+        {"Downloading FFmpeg…","Загрузка FFmpeg…"},
         {"● Recording   ","● Запись   "},
         {"Finishing…","Завершение…"},
         {"Recording complete","Запись завершена"},

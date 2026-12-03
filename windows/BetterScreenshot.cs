@@ -5,6 +5,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -202,7 +205,11 @@ internal sealed class RecordingWindow : Form {
             return key!=null && Int32.TryParse(key.GetValue("CurrentBuildNumber") as string,out number)?number:0;
         }
     }
+    static string EncoderFolder{get{return Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Better Screenshot","encoder-9.1");}}
     static string LocateFfmpeg(){
+        string bundled=Path.Combine(EncoderFolder,"ffmpeg.exe");
+        if(File.Exists(bundled))return bundled;
         var dirs=new[]{AppDomain.CurrentDomain.BaseDirectory}
             .Concat((Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator));
         foreach(var dir in dirs){
@@ -211,11 +218,42 @@ internal sealed class RecordingWindow : Form {
             string candidate=Path.Combine(path,"ffmpeg.exe");
             if(File.Exists(candidate))return candidate;
         }
-        throw new FileNotFoundException("Screen recording needs ffmpeg.exe next to BetterScreenshot.exe or on PATH.");
+        return null;
+    }
+    const string EncoderUrl="https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip";
+    const string EncoderSha256="b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
+    internal static void InstallEncoder(string package,string destination){
+        using(var file=File.OpenRead(package))
+        using(var sha=SHA256.Create()){
+            string hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
+            if(!String.Equals(hash,EncoderSha256,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The FFmpeg archive did not match its published checksum.");
+        }
+        string temp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            using(var zip=ZipFile.OpenRead(package)){
+                var entry=zip.GetEntry("ffmpeg-9.1-essentials_build/bin/ffmpeg.exe");
+                if(entry==null)throw new InvalidDataException("The FFmpeg archive has no Windows encoder.");
+                entry.ExtractToFile(temp);
+            }
+            if(!File.Exists(destination))File.Move(temp,destination);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    static async Task PrepareEncoder(){
+        Directory.CreateDirectory(EncoderFolder);
+        string package=Path.Combine(EncoderFolder,Guid.NewGuid().ToString("N")+".zip");
+        try{
+            using(var client=new WebClient()){
+                await client.DownloadFileTaskAsync(new Uri(EncoderUrl),package);
+            }
+            await Task.Run(()=>InstallEncoder(package,Path.Combine(EncoderFolder,"ffmpeg.exe")));
+        }finally{if(File.Exists(package))File.Delete(package);}
     }
     static string Quote(string path){return "\""+path+"\"";}
     static Process Run(string args,bool input){
-        return Process.Start(new ProcessStartInfo(LocateFfmpeg(),args){
+        string encoder=LocateFfmpeg();
+        if(encoder==null)throw new FileNotFoundException("FFmpeg is missing.");
+        return Process.Start(new ProcessStartInfo(encoder,args){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=input,RedirectStandardError=true
         });
     }
@@ -235,6 +273,13 @@ internal sealed class RecordingWindow : Form {
     }
     async void StartRecording(){
         try{
+            if(LocateFfmpeg()==null){
+                status.Text=Ui.Label("Downloading FFmpeg…");
+                stop.Enabled=false;
+                await PrepareEncoder();
+                if(IsDisposed)return;
+                stop.Enabled=true;
+            }
             var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Better Screenshot","Recordings");
             Directory.CreateDirectory(folder);
             video=Path.Combine(folder,"Recording-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".mp4");
@@ -250,6 +295,7 @@ internal sealed class RecordingWindow : Form {
             elapsed.Start();
             clock.Start();
         }catch(Exception ex){
+            if(IsDisposed)return;
             MessageBox.Show(this,ex.Message,Text);
             quitting=true;
             Close();
@@ -352,7 +398,7 @@ internal sealed class Picker : Form {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out RECT rect);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attr,out RECT rect,int size);
     [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")] static extern int GetCloaked(IntPtr hwnd,int attr,out int value,int size);
-    readonly Bitmap desktop;
+    readonly Bitmap desktop,dimmed;
     readonly Rectangle screen;
     readonly List<Rectangle> windows=new List<Rectangle>();
     Point start;
@@ -364,6 +410,10 @@ internal sealed class Picker : Form {
     internal Rectangle Selection{get;private set;}
     internal Picker(Bitmap desktop,Rectangle screen) {
         this.desktop=desktop;this.screen=screen;
+        dimmed=new Bitmap(desktop);
+        using(var g=Graphics.FromImage(dimmed))
+        using(var brush=new SolidBrush(Color.FromArgb(115,0,0,0)))
+            g.FillRectangle(brush,0,0,dimmed.Width,dimmed.Height);
         EnumWindows((hwnd,data)=>{
             if(!IsWindowVisible(hwnd)||GetWindowTextLength(hwnd)==0)return true;
             int cloaked; if(GetCloaked(hwnd,14,out cloaked,4)==0 && cloaked!=0)return true;
@@ -378,14 +428,34 @@ internal sealed class Picker : Form {
     }
     Rectangle Local(Rectangle rect) {rect.Offset(-screen.X,-screen.Y);return Rectangle.Intersect(ClientRectangle,rect);}
     static Rectangle Between(Point a,Point b){return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X),Math.Max(a.Y,b.Y));}
+    Rectangle previousToolbar;
+    Rectangle SelectionPaintBounds(Rectangle selection){
+        if(selection.Width<2||selection.Height<2)return Rectangle.Empty;
+        var bounds=Rectangle.Inflate(selection,3,3);
+        if(mode==0){
+            var badge=new Rectangle(selection.X,Math.Max(0,selection.Y-24),96,20);
+            bounds=Rectangle.Union(bounds,badge);
+        }
+        return bounds;
+    }
     void UpdateSelection(Point p){
+        var old=Selection;
+        var toolbar=drag?Rectangle.Empty:ToolbarBounds(p);
         if(mode==0){if(drag)Selection=Rectangle.Intersect(ClientRectangle,Between(start,p));}
         else {
             var global=new Point(p.X+screen.X,p.Y+screen.Y);
             if(mode==1)Selection=Local(windows.FirstOrDefault(x=>x.Contains(global)));
             else Selection=Local(Screen.FromPoint(global).Bounds);
         }
-        Invalidate();
+        if(old!=Selection){
+            if(!old.IsEmpty)Invalidate(SelectionPaintBounds(old));
+            if(!Selection.IsEmpty)Invalidate(SelectionPaintBounds(Selection));
+        }
+        if(toolbar!=previousToolbar){
+            if(!previousToolbar.IsEmpty)Invalidate(previousToolbar);
+            if(!toolbar.IsEmpty)Invalidate(toolbar);
+        }
+        previousToolbar=toolbar;
     }
     static readonly string[] PurposeLabels={"Screenshot","Text","Record"};
     const int PurposeWidth=72;
@@ -428,15 +498,17 @@ internal sealed class Picker : Form {
         mode=value;
         Selection=Rectangle.Empty;
         UpdateSelection(pointer);
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e) {
         var graphics=e.Graphics;
-        graphics.DrawImageUnscaled(desktop,0,0);
-        using(var dim=new SolidBrush(Color.FromArgb(115,0,0,0)))graphics.FillRectangle(dim,ClientRectangle);
+        var dirty=Rectangle.Intersect(e.ClipRectangle,new Rectangle(Point.Empty,dimmed.Size));
+        graphics.DrawImage(dimmed,dirty,dirty,GraphicsUnit.Pixel);
         graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         if(Selection.Width>1 && Selection.Height>1){
-            graphics.DrawImage(desktop,Selection,Selection,GraphicsUnit.Pixel);
+            var clear=Rectangle.Intersect(dirty,Selection);
+            if(!clear.IsEmpty)graphics.DrawImage(desktop,clear,clear,GraphicsUnit.Pixel);
             using(var pen=new Pen(Purpose==1?Color.LimeGreen:Purpose==2?Color.Tomato:Color.FromArgb(0,122,255),2))
                 graphics.DrawRectangle(pen,Selection.X+1,Selection.Y+1,Selection.Width-2,Selection.Height-2);
             if(mode==0){
@@ -449,6 +521,7 @@ internal sealed class Picker : Form {
         }
         if(drag)return;
         var toolbar=ToolbarBounds(PointToClient(Cursor.Position));
+        previousToolbar=toolbar;
         FillRounded(graphics,toolbar,12,dark?Color.FromArgb(239,33,36,37):Color.FromArgb(210,172,198,211));
         FillRounded(graphics,new Rectangle(toolbar.X+240,toolbar.Y+10,155,20),5,dark?Color.FromArgb(58,62,65):Color.FromArgb(34,70,119,145));
         FillRounded(graphics,new Rectangle(toolbar.X+12,toolbar.Y+10,PurposeWidth*3,20),5,
@@ -522,6 +595,11 @@ internal sealed class Picker : Form {
         }
         return base.ProcessCmdKey(ref msg,key);
     }
+    protected override void Dispose(bool disposing){
+        if(disposing)dimmed.Dispose();
+        base.Dispose(disposing);
+    }
+
 }
 
 internal sealed class Preview : Form {
@@ -622,7 +700,8 @@ internal sealed class Annotation {
         using(var pen=new Pen(Ink,Stroke){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
             if((Tool=="Pen" || Tool=="Highlighter") && Points.Count>1){
                 if(Tool=="Highlighter"){pen.Color=Color.FromArgb(115,Ink);pen.Width=Stroke*3;}
-                g.DrawLines(pen,Points.ToArray());
+                if(Points.Count==2)g.DrawLine(pen,Points[0],Points[1]);
+                else g.DrawCurve(pen,Points.ToArray(),0.35f);
             }
             if(Tool=="Line" && a!=b)g.DrawLine(pen,a,b);
             if(Tool=="Oval")g.DrawEllipse(pen,Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y));
@@ -659,6 +738,9 @@ internal sealed class Editor : Form {
     float stroke=5;
     readonly List<Button> toolButtons=new List<Button>();
     Annotation active,selected,moveStart;
+    Bitmap canvasBase;
+    Rectangle cachedViewport;
+    Size cachedSize;
     PointF mouseStart;
     internal Editor(Bitmap image){
         this.image=image;Text=Ui.Label("Screenshot Editor");Width=986;Height=900;KeyPreview=true;
@@ -721,7 +803,7 @@ internal sealed class Editor : Form {
             var rect=ImageRect();
             var viewport=Viewport(image,annotations);
             if(rect.Width<=0 || rect.Height<=0)return;
-            e.Graphics.DrawImage(image,rect,viewport,GraphicsUnit.Pixel);
+            PaintImageBase(e.Graphics,rect,viewport);
             var state=e.Graphics.Save();
             e.Graphics.SetClip(rect);
             e.Graphics.TranslateTransform(rect.X,rect.Y);
@@ -735,7 +817,7 @@ internal sealed class Editor : Form {
                     e.Graphics.DrawRectangle(pen,outline.X,outline.Y,outline.Width,outline.Height);
             }
             if(active!=null){
-                if(active.Tool=="Crop"){
+                if(active.Tool=="Crop"||active.Tool=="Mosaic"){
                     using(var outline=new Pen(Color.DeepSkyBlue,2){DashStyle=DashStyle.Dash})
                         e.Graphics.DrawRectangle(outline,active.Region(image));
                 }else active.Draw(e.Graphics,image);
@@ -780,8 +862,19 @@ internal sealed class Editor : Form {
             }
             if(active==null)return;
             var p=Constrain(active,ImagePoint(e.Location));
-            if(active.Tool!="Pen" && active.Tool!="Highlighter" && active.Points.Count>1)active.Points[1]=p;else active.Points.Add(p);
-            canvas.Invalidate();
+            var last=active.Points[active.Points.Count-1];
+            if(p==last)return;
+            bool freehand=active.Tool=="Pen"||active.Tool=="Highlighter";
+            if(freehand){
+                // Moving the curve's last point affects the last two segments.
+                var tail=active.Points.Skip(Math.Max(0,active.Points.Count-3)).Concat(new[]{p});
+                InvalidateStrokeTail(tail,active.Stroke*(active.Tool=="Highlighter"?3:1));
+                active.Points.Add(p);
+            }else{
+                if(active.Points.Count>1)active.Points[1]=p;
+                else active.Points.Add(p);
+                canvas.Invalidate();
+            }
         };
         canvas.MouseUp+=(s,e)=>{
             if(moveStart!=null){
@@ -893,6 +986,32 @@ internal sealed class Editor : Form {
         foreach(var button in toolButtons)button.Invalidate();
     }
     sealed class CanvasPanel:Panel{internal CanvasPanel(){DoubleBuffered=true;}}
+    void InvalidateStrokeTail(IEnumerable<PointF> tail,float width){
+        var points=tail.ToArray();
+        var viewport=Viewport(image,annotations);
+        var rect=ImageRect();
+        float scale=rect.Width/viewport.Width;
+        var bounds=RectangleF.FromLTRB(points.Min(p=>p.X),points.Min(p=>p.Y),
+            points.Max(p=>p.X),points.Max(p=>p.Y));
+        bounds.Offset(-viewport.X,-viewport.Y);
+        bounds=new RectangleF(rect.X+bounds.X*scale,rect.Y+bounds.Y*scale,bounds.Width*scale,bounds.Height*scale);
+        bounds.Inflate(4+width*scale,4+width*scale);
+        canvas.Invalidate(Rectangle.Ceiling(bounds));
+    }
+    void PaintImageBase(Graphics graphics,RectangleF rect,Rectangle viewport){
+        var size=Size.Round(rect.Size);
+        if(size.Width<1||size.Height<1)return;
+        if(canvasBase==null||cachedViewport!=viewport||cachedSize!=size){
+            if(canvasBase!=null)canvasBase.Dispose();
+            canvasBase=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb);
+            cachedViewport=viewport;cachedSize=size;
+            using(var scaled=Graphics.FromImage(canvasBase)){
+                scaled.InterpolationMode=InterpolationMode.HighQualityBilinear;
+                scaled.DrawImage(image,new Rectangle(Point.Empty,size),viewport,GraphicsUnit.Pixel);
+            }
+        }
+        graphics.DrawImageUnscaled(canvasBase,(int)Math.Round(rect.X),(int)Math.Round(rect.Y));
+    }
     RectangleF ImageRect(){
         var view=Viewport(image,annotations);
         float scale=Math.Max(0,Math.Min((canvas.ClientSize.Width-46f)/view.Width,(canvas.ClientSize.Height-52f)/view.Height));
@@ -1013,7 +1132,7 @@ internal sealed class Editor : Form {
         if(key==(Keys.Control|Keys.S)){Save();return true;}
         return base.ProcessCmdKey(ref msg,key);
     }
-    protected override void Dispose(bool disposing){if(disposing){tips.Dispose();image.Dispose();}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){if(canvasBase!=null)canvasBase.Dispose();tips.Dispose();image.Dispose();}base.Dispose(disposing);}
 }
 
 internal static class Program {
