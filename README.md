@@ -1,6 +1,6 @@
 # Better Screenshot
 
-Free, open-source screenshots, screen recording and on-device text recognition for macOS. Capture an area, window or screen and edit it from the corner thumbnail.
+Free, open-source screenshots and editing for **macOS and Windows**. **0.6.1-beta.1** provides native installers with an optional launch step. Capture an area, window or screen, annotate it and copy it back to Better Clipboard. Recording and OCR depend on the platform; see the table below.
 
 **English** | [Русский](#русская-версия)
 
@@ -19,7 +19,26 @@ Free, open-source screenshots, screen recording and on-device text recognition f
 
 </details>
 
-## Features
+## Current interface and installation
+
+![Current native macOS editor with demonstration content](docs/screenshots/current-editor.png)
+
+![Launch choice after successful Mac installation — preview](docs/screenshots/installer-finish.png)
+
+These native UI images use synthetic content. The installer image previews its successful-completion page; it does not show a live installation of a user's app.
+
+| Feature | macOS15+ | Windows11 |
+| --- | --- | --- |
+| Area / window / screen | Native capture | Visible-desktop capture; overlapping windows may appear |
+| Editor | Pen, highlighter, shapes, text, mosaic, crop | Pen, arrow, rectangle, text, mosaic, crop |
+| OCR | On-device Apple Vision; QR/bar codes | Windows OCR; matching language pack required |
+| Recording / GIF | Native MP4, microphone/system audio, GIF export | FFmpeg-dependent MP4/GIF; optional DirectShow microphone |
+| Better Clipboard | Open a history image in the editor | Current Clipboard finds the separately installed editor |
+
+Windows encoder downloads are initiated by recording/export actions, not by the installer. Read [Windows requirements and shortcuts](windows/README.md). [Clipboard pairing and shared text/PNG guide](https://github.com/chop0r/better-clipboard/blob/main/docs/PAIRING.md) belongs to Better Clipboard; Screenshot itself does not pair devices.
+
+## Features (macOS)
+
 
 - Global hotkey (default **⇧⌘S**, configurable in Settings).
 - Capture modes: **area**, **window**, **full screen** (keys 1 / 2 / 3, Esc to cancel).
@@ -37,22 +56,22 @@ Free, open-source screenshots, screen recording and on-device text recognition f
 
 ## Install
 
-1. Download `Better-Screenshot-*.dmg` from [Releases](../../releases) and drag the app into Applications. Requires macOS 15 or newer; runs on Apple Silicon and Intel.
-2. The app is not signed with an Apple Developer certificate, so on first launch: right-click → **Open**. If macOS says the app is damaged:
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/Better Screenshot.app"
-   ```
-3. Allow it in System Settings → Privacy & Security → **Screen Recording** (and **Microphone** if you record your voice), then restart the app.
+1. Download **Better-Screenshot-0.6.1-beta.1-macOS.dmg** or **Better-Screenshot-0.6.1-beta.1-Windows-Setup.exe** from [Releases](https://github.com/chop0r/better-screenshot/releases/tag/v0.6.1-beta.1).
+2. **Mac:** open the DMG → **Install Better Screenshot.app**. The native wizard uses the standard macOS package installer with administrator approval. After success, choose **Launch Better Screenshot** and click **Finish**, or leave the checkbox off. The app installs in Applications.
+3. **Windows:** run Setup.exe. It installs per user, creates a Start menu entry and supports removal through Installed apps. Its final page offers to launch Screenshot; silent Setup skips launch.
+4. On Mac, allow Screen Recording when the app requests it, and Microphone only if using voice recording. Installer completion does not grant capture/microphone permissions. Restart the app after changing permissions if macOS requires it.
+
+Both installers preserve preferences and recordings. macOS apps/installers are ad-hoc signed, without Developer ID signing/notarization; Windows Setup is not Authenticode signed. OS confirmation may be required. Beta remains in the version/title even when GitHub lists this as a regular Release.
 
 The app lives in the menu bar (camera icon) and has no Dock icon.
 
 ## Build from source
 
-Needs Swift 5.9+ (Command Line Tools are enough).
+macOS needs Swift5.9+ (Command Line Tools). Windows needs the .NET Framework compiler and Inno Setup6; see [windows/README.md](windows/README.md).
 
 ```bash
 ./build.sh              # builds "Better Screenshot.app"
-./package.sh 0.1.0      # universal .dmg installer in dist/
+./package.sh 0.6.1-beta.1      # universal .dmg installer in dist/
 ```
 
 ## Support the author
@@ -77,7 +96,9 @@ This project was created with the help of an AI assistant (Claude by Anthropic) 
 
 ![Редактор macOS со стрелкой, маркером и мозаикой](docs/screenshots/macos-editor-annotations.png)
 
-Бесплатные скриншоты, запись экрана и распознавание текста на macOS. Захвати область, окно или экран и открой редактор из миниатюры.
+Бесплатные скриншоты и редактор для **macOS и Windows**. Версия **0.6.1-beta.1** получила полноценные установщики и предложение запустить приложение после установки. Возможности OCR/записи различаются по платформам — сравнительная таблица и новые экраны выше.
+
+Из истории Better Clipboard можно открыть изображение в редакторе и скопировать результат обратно. [Инструкция по сопряжению компьютеров и общему буферу](https://github.com/chop0r/better-clipboard/blob/main/docs/PAIRING.md) относится к Better Clipboard; Screenshot сам устройства не связывает.
 
 [Просмотр записи и экспорт GIF](#macos-recording-preview)
 
@@ -99,12 +120,12 @@ This project was created with the help of an AI assistant (Claude by Anthropic) 
 
 ## Установка
 
-1. Скачайте `Better-Screenshot-*.dmg` на странице [Releases](../../releases) и перетащите приложение в «Программы». Нужна macOS 15 или новее; работает на Apple Silicon и Intel.
-2. Приложение не подписано сертификатом Apple Developer, поэтому при первом запуске: правый клик → **Открыть**. Если macOS пишет, что приложение повреждено:
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/Better Screenshot.app"
-   ```
-3. Разрешите доступ в Системные настройки → Конфиденциальность и безопасность → **Запись экрана** (и **Микрофон**, если пишете голос) и перезапустите приложение.
+1. Скачайте **macOS.dmg** или **Windows-Setup.exe** из [релиза0.6.1-beta.1](https://github.com/chop0r/better-screenshot/releases/tag/v0.6.1-beta.1).
+2. **На Mac:** DMG → **Install Better Screenshot.app** → системное подтверждение администратора. После успеха выберите «Запустить Better Screenshot» и нажмите «Готово», либо снимите галочку. Приложение устанавливается в «Программы».
+3. **На Windows:** запустите Setup.exe. Приложение появится в меню «Пуск» и «Установленных приложениях». На финальной странице предлагается запуск; тихая установка ничего не запускает.
+4. Разрешение macOS на запись экрана выдаётся при запуске приложения; микрофон нужен только для записи голоса. Установщик эти разрешения не выдаёт. После изменения доступа macOS может потребовать перезапуск.
+
+Настройки и записи сохраняются. Установщики пока без сертификатов Apple/Microsoft и нотариализации. На Windows для OCR нужны языковые пакеты, а для записи/GIF — FFmpeg; это описано в [Windows README](windows/README.md). Полная проверка записи/микрофона на новом Windows-установщике не выполнена, Intel runtime и разные DPI/RDP также требуют тестирования.
 
 Приложение живёт в строке меню (иконка камеры), значка в Dock нет.
 
@@ -114,7 +135,7 @@ This project was created with the help of an AI assistant (Claude by Anthropic) 
 
 ```bash
 ./build.sh              # собирает "Better Screenshot.app"
-./package.sh 0.1.0      # универсальный .dmg в dist/
+./package.sh 0.6.1-beta.1      # универсальный .dmg в dist/
 ```
 
 ## Поддержать автора
