@@ -2,6 +2,8 @@
 # Builds Snappy.app (menu-bar app, no Dock icon) next to this script.
 set -e
 cd "$(dirname "$0")"
+VERSION="$(cat VERSION)"
+source ./tools/macos-version.sh "$VERSION"
 swift build -c release
 APP="Better Screenshot.app"
 rm -rf "$APP"
@@ -15,8 +17,9 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>Better Screenshot</string><key>CFBundleDisplayName</key><string>Better Screenshot</string>
 <key>CFBundleExecutable</key><string>Snappy</string>
 <key>CFBundleIdentifier</key><string>com.chopor.snappy</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>$BUILD_VERSION</string>
+<key>CFBundleShortVersionString</key><string>$BUNDLE_VERSION</string>
+<key>BCReleaseVersion</key><string>$VERSION</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>

@@ -114,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.alignment = .center
         credits.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: credits.length))
         NSApp.activate(ignoringOtherApps: true)
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Better Screenshot", .credits: credits])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Better Screenshot", .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "BCReleaseVersion") as? String ?? "0.6.1", .credits: credits])
     }
 
     /// Opens the image currently on the clipboard in the editor (pairs with Better Clipboard's history).
