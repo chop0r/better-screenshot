@@ -409,6 +409,12 @@ internal sealed class Picker : Form {
     internal bool Microphone{get;private set;}
     readonly bool dark=SettingsWindow.Read("Screenshot","Dark",0,1)==1;
     internal Rectangle Selection{get;private set;}
+    static readonly Lazy<Cursor> captureCrosshair=new Lazy<Cursor>(() => {
+        using(var resource=typeof(Picker).Assembly.GetManifestResourceStream("CaptureCrosshair.cur"))
+            return new Cursor(resource);
+    });
+    internal static Cursor CaptureCrosshair { get { return captureCrosshair.Value; } }
+
     internal Picker(Bitmap desktop,Rectangle screen) {
         this.desktop=desktop;this.screen=screen;
         dimmed=new Bitmap(desktop);
@@ -425,7 +431,7 @@ internal sealed class Picker : Form {
             return true;
         },IntPtr.Zero);
         FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
-        ShowInTaskbar=false;TopMost=true;Bounds=screen;KeyPreview=true;DoubleBuffered=true;Cursor=Cursors.Cross;
+        ShowInTaskbar=false;TopMost=true;Bounds=screen;KeyPreview=true;DoubleBuffered=true;Cursor=CaptureCrosshair;
     }
     Rectangle Local(Rectangle rect) {rect.Offset(-screen.X,-screen.Y);return Rectangle.Intersect(ClientRectangle,rect);}
     static Rectangle Between(Point a,Point b){return Rectangle.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X),Math.Max(a.Y,b.Y));}
@@ -576,7 +582,7 @@ internal sealed class Picker : Form {
         start=e.Location;drag=true;Capture=true;UpdateSelection(e.Location);
     }
     protected override void OnMouseMove(MouseEventArgs e){
-        Cursor=!drag && ToolbarBounds(e.Location).Contains(e.Location)?Cursors.Default:Cursors.Cross;
+        Cursor=!drag && ToolbarBounds(e.Location).Contains(e.Location)?Cursors.Default:CaptureCrosshair;
         UpdateSelection(e.Location);
     }
     protected override void OnMouseUp(MouseEventArgs e){
@@ -1146,6 +1152,7 @@ internal static class Program {
     [STAThread] static void Main(string[] args){
         Native.EnableDpi();Application.EnableVisualStyles();
         if(args.Length==1 && args[0]=="--self-test"){
+            if(Picker.CaptureCrosshair.HotSpot!=new Point(15,15))Environment.Exit(1);
             using(var source=new Bitmap(24,24)){
                 var op=new Annotation{Tool="Pen"};op.Points.Add(new PointF(3,3));op.Points.Add(new PointF(20,20));
                 using(var edited=Editor.Render(source,new[]{op}))
