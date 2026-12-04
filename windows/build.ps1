@@ -24,7 +24,7 @@ if ($Version) {
 "@ | Set-Content -LiteralPath $versionSource -Encoding UTF8
     $sources += $versionSource
 }
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$output" "/win32icon:$PSScriptRoot\AppIcon.ico" @sources
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$output" "/win32icon:$PSScriptRoot\AppIcon.ico" "/resource:$PSScriptRoot\CaptureCrosshair.cur,CaptureCrosshair.cur" @sources
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $start = New-Object Diagnostics.ProcessStartInfo
 $start.FileName = $output
