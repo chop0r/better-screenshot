@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -647,6 +647,7 @@ internal sealed class Annotation {
     internal string Tool,Text;
     internal Color Ink=Color.OrangeRed;
     internal float Stroke=5;
+    internal float TextSize=18;
     internal int Number;
     internal Annotation Original;
     internal Rectangle Region(Bitmap image){
@@ -657,16 +658,28 @@ internal sealed class Annotation {
     }
     internal readonly List<PointF> Points=new List<PointF>();
     internal Annotation Shift(PointF delta){
-        var shifted=new Annotation{Tool=Tool,Text=Text,Ink=Ink,Stroke=Stroke,Number=Number};
+        var shifted=new Annotation{Tool=Tool,Text=Text,Ink=Ink,Stroke=Stroke,TextSize=TextSize,Number=Number};
         foreach(var point in Points)shifted.Points.Add(new PointF(point.X+delta.X,point.Y+delta.Y));
         return shifted;
+    }
+    internal Font TextFont(float scale){
+        return new Font("Segoe UI", Math.Max(1, TextSize * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+    }
+    static StringFormat TextFormat(){
+        var format = StringFormat.GenericTypographic;
+        format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+        return format;
+    }
+    internal static SizeF MeasureText(Graphics graphics, string text, Font font){
+        using(var format = TextFormat())
+            return graphics.MeasureString(text, font, PointF.Empty, format);
     }
     internal RectangleF Bounds(Graphics graphics){
         var point=Points[0];
         if(Tool=="Step")return new RectangleF(point.X-13,point.Y-13,26,26);
         if(Tool=="Text"){
-            using(var font=new Font("Segoe UI",24,FontStyle.Bold,GraphicsUnit.Pixel))
-                return new RectangleF(point,graphics.MeasureString(Text,font));
+            using(var font=TextFont(1))
+                return new RectangleF(point, MeasureText(graphics, Text, font));
         }
         var bounds=RectangleF.FromLTRB(Points.Min(p=>p.X),Points.Min(p=>p.Y),Points.Max(p=>p.X),Points.Max(p=>p.Y));
         bounds.Inflate(Math.Max(4,Stroke),Math.Max(4,Stroke));
@@ -689,6 +702,13 @@ internal sealed class Annotation {
         if(Points.Count==0)return;
         var a=Points[0];var b=Points[Points.Count-1];
         if(Tool=="Crop")return;
+        if(Tool=="Text"){
+            using(var font = TextFont(1))
+            using(var brush = new SolidBrush(Ink))
+            using(var format = TextFormat())
+                g.DrawString(Text, font, brush, a, format);
+            return;
+        }
         if(Tool=="Mosaic"){
             var box=Region(source);
             if(box.Width<2||box.Height<2)return;
@@ -726,7 +746,6 @@ internal sealed class Annotation {
             }
             if(Tool=="Rectangle")g.DrawRectangle(pen,Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Abs(a.X-b.X),Math.Abs(a.Y-b.Y));
             if(Tool=="Arrow" && a!=b){using(var cap=new AdjustableArrowCap(4,5)){pen.CustomEndCap=cap;g.DrawLine(pen,a,b);}}
-            if(Tool=="Text" && Text!=null)using(var font=new Font("Segoe UI",24,FontStyle.Bold,GraphicsUnit.Pixel))using(var brush=new SolidBrush(Ink))g.DrawString(Text,font,brush,a);
         }
     }
 }
@@ -749,6 +768,8 @@ internal sealed class Editor : Form {
     bool straighten=true;
     Color ink=Color.OrangeRed;
     float stroke=5;
+    InlineTextBox textInput;
+    Annotation textDraft, editedText;
     readonly List<Button> toolButtons=new List<Button>();
     Annotation active,selected,moveStart;
     Bitmap canvasBase;
@@ -771,7 +792,12 @@ internal sealed class Editor : Form {
         foreach(var entry in new[]{"↖|Pointer","✎|Pen","▱|Highlighter","╱|Line","↗|Arrow","□|Rectangle","○|Oval","Aa|Text","①|Step","▦|Mosaic","⌗|Crop"}){
             var parts=entry.Split('|');
             string current=parts[1];
-            var button=IconButton(parts[0],current,()=>{tool=current;UpdateToolButtons();});
+            var button=IconButton(parts[0],current,()=>{
+                EndText();
+                tool=current;
+                canvas.Cursor=tool=="Text"?Cursors.IBeam:Cursors.Default;
+                UpdateToolButtons();
+            });
             button.Tag=current;
             toolButtons.Add(button);tools.Controls.Add(button);
         }
@@ -823,7 +849,7 @@ internal sealed class Editor : Form {
             e.Graphics.ScaleTransform(rect.Width/viewport.Width,rect.Height/viewport.Height);
             e.Graphics.TranslateTransform(-viewport.X,-viewport.Y);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            foreach(var op in annotations)op.Draw(e.Graphics,image);
+            foreach(var op in annotations)if(op!=editedText)op.Draw(e.Graphics,image);
             if(selected!=null){
                 var outline=selected.Bounds(e.Graphics);
                 using(var pen=new Pen(Color.DeepSkyBlue,1.5f){DashStyle=DashStyle.Dash})
@@ -837,12 +863,19 @@ internal sealed class Editor : Form {
             }
             e.Graphics.Restore(state);
         };
-        canvas.Resize+=(s,e)=>canvas.Invalidate();
+        canvas.Resize+=(s,e)=>{LayoutText();canvas.Invalidate();};
         canvas.MouseDown+=(s,e)=>{
-            if(e.Button!=MouseButtons.Left || !ImageRect().Contains(e.Location))return;
+            if(e.Button!=MouseButtons.Left)return;
+            EndText();
+            canvas.Focus();
+            if(!ImageRect().Contains(e.Location))return;
+            mouseStart=ImagePoint(e.Location);
             if(tool=="Pointer"){
-                mouseStart=ImagePoint(e.Location);
-                using(var graphics=canvas.CreateGraphics())selected=annotations.LastOrDefault(op=>op.Tool!="Crop" && op.Hit(mouseStart,graphics));
+                selected=HitAnnotation(mouseStart, false);
+                if(e.Clicks==2 && selected!=null && selected.Tool=="Text"){
+                    BeginText(mouseStart, selected);
+                    return;
+                }
                 moveStart=selected;
                 canvas.Capture=selected!=null;
                 canvas.Invalidate();
@@ -854,11 +887,7 @@ internal sealed class Editor : Form {
                 op.Points.Add(ImagePoint(e.Location));AddAnnotation(op);return;
             }
             if(tool=="Text"){
-                var value=AskText();
-                if(!String.IsNullOrWhiteSpace(value)) {
-                    var item=new Annotation{Tool=tool,Text=value,Ink=ink,Stroke=stroke};item.Points.Add(ImagePoint(e.Location));
-                    AddAnnotation(item);
-                }
+                BeginText(mouseStart, HitAnnotation(mouseStart, true));
                 return;
             }
             active=new Annotation{Tool=tool,Ink=ink,Stroke=stroke};active.Points.Add(ImagePoint(e.Location));canvas.Capture=true;
@@ -950,6 +979,11 @@ internal sealed class Editor : Form {
                 case "Arrow":g.DrawLine(pen,3,13,13,3);g.DrawLines(pen,new[]{new Point(7,3),new Point(13,3),new Point(13,9)});break;
                 case "Rectangle":g.DrawRectangle(pen,2,3,12,10);break;
                 case "Oval":g.DrawEllipse(pen,2,2,12,12);break;
+                case "Step":
+                    g.DrawEllipse(pen,2,2,12,12);
+                    g.DrawLines(pen,new[]{new Point(6,7),new Point(8,5),new Point(8,11)});
+                    g.DrawLine(pen,6,11,10,11);
+                    break;
                 case "Mosaic":
                     g.DrawRectangle(pen,2,2,12,12);for(int i=6;i<14;i+=4){g.DrawLine(pen,i,2,i,14);g.DrawLine(pen,2,i,14,i);}break;
                 case "Crop":
@@ -998,7 +1032,13 @@ internal sealed class Editor : Form {
     void UpdateToolButtons(){
         foreach(var button in toolButtons)button.Invalidate();
     }
-    sealed class CanvasPanel:Panel{internal CanvasPanel(){DoubleBuffered=true;}}
+    sealed class CanvasPanel:Panel{
+        internal CanvasPanel(){
+            DoubleBuffered=true;
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop=false;
+        }
+    }
     void InvalidateStrokeTail(IEnumerable<PointF> tail,float width){
         var points=tail.ToArray();
         var viewport=Viewport(image,annotations);
@@ -1095,12 +1135,148 @@ internal sealed class Editor : Form {
         }
         return result;
     }
-    string AskText(){
-        using(var form=new Form{Text=Ui.Label("Annotation"),Width=390,Height=145,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,MinimizeBox=false,MaximizeBox=false}){
-            var input=new TextBox{Dock=DockStyle.Top};
-            var ok=new Button{Text=Ui.Label("Add"),Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
-            form.Controls.Add(input);form.Controls.Add(ok);form.AcceptButton=ok;
-            return form.ShowDialog(this)==DialogResult.OK?input.Text:null;
+    Annotation HitAnnotation(PointF point, bool textOnly){
+        var view = Viewport(image, annotations);
+        float tolerance = 6 / (ImageRect().Width / view.Width);
+        using(var graphics = canvas.CreateGraphics()){
+            return annotations.LastOrDefault(op=>{
+                if(op.Tool=="Text"){
+                    var bounds = op.Bounds(graphics);
+                    bounds.Inflate(tolerance, tolerance);
+                    return bounds.Contains(point);
+                }
+                return !textOnly && op.Tool!="Crop" && op.Hit(point, graphics);
+            });
+        }
+    }
+
+    void BeginText(PointF point, Annotation existing){
+        selected = null;
+        editedText = existing;
+        textDraft = existing ?? new Annotation{
+            Tool = "Text", Ink = ink, TextSize = stroke==2 ? 14 : stroke==5 ? 18 : 26
+        };
+        if(existing==null)textDraft.Points.Add(point);
+
+        var input = new InlineTextBox{
+            Text = textDraft.Text ?? String.Empty,
+            ForeColor = textDraft.Ink,
+            BackColor = textDraft.Ink.GetBrightness() < 0.5f ? Color.White : Color.FromArgb(32,32,32),
+            AccessibleName = Ui.Label("Annotation")
+        };
+        textInput = input;
+        input.Finish = commit=>{
+            canvas.Focus();
+            EndText(commit);
+        };
+        input.TextChanged += (s,e)=>LayoutText();
+        input.LostFocus += (s,e)=>{
+            if(textInput!=input || !IsHandleCreated || Disposing)return;
+            BeginInvoke((Action)(()=>{
+                if(textInput==input && !input.Focused)EndText();
+            }));
+        };
+        canvas.Controls.Add(input);
+        LayoutText();
+        input.Focus();
+        input.Select(input.TextLength, 0);
+        input.ScrollToCaret();
+        canvas.Invalidate();
+    }
+
+    void LayoutText(){
+        var input = textInput;
+        if(input==null)return;
+        var viewport = Viewport(image, annotations);
+        var rect = ImageRect();
+        float scale = rect.Width / viewport.Width;
+        if(scale<=0)return;
+        var origin = textDraft.Points[0];
+        int x = (int)Math.Round(rect.X + (origin.X - viewport.X) * scale);
+        int y = (int)Math.Round(rect.Y + (origin.Y - viewport.Y) * scale);
+        float fontSize = Math.Max(1, textDraft.TextSize * scale);
+        if(input.OwnedFont==null || input.OwnedFont.Size!=fontSize){
+            var previous = input.OwnedFont;
+            input.OwnedFont = textDraft.TextFont(scale);
+            input.Font = input.OwnedFont;
+            if(previous!=null)previous.Dispose();
+        }
+        using(var graphics = input.CreateGraphics()){
+            var size = Annotation.MeasureText(graphics, input.Text, input.Font);
+            int width = Math.Max(140, (int)Math.Ceiling(size.Width) + 24);
+            int height = Math.Max(1, input.GetLineFromCharIndex(input.TextLength)+1) * input.Font.Height + 4;
+            input.SetBounds(x, y, Math.Min(width, Math.Max(1, canvas.ClientSize.Width-x)),
+                Math.Min(height, Math.Max(1, canvas.ClientSize.Height-y)));
+        }
+    }
+
+    void EndText(bool commit = true){
+        var input = textInput;
+        if(input==null)return;
+        var value = input.Text;
+        var existing = editedText;
+        var draft = textDraft;
+        textInput = null;
+        editedText = textDraft = null;
+        input.Dispose();
+        canvas.Invalidate();
+        if(!commit)return;
+        if(existing==null){
+            if(value.Length==0)return;
+            draft.Text = value;
+            AddAnnotation(draft);
+            return;
+        }
+        if(value==existing.Text)return;
+        int index = annotations.IndexOf(existing);
+        if(value.Length==0){
+            Commit(new Edit(()=>annotations.RemoveAt(index), ()=>annotations.Insert(index, existing)));
+        }else{
+            var updated = existing.Shift(PointF.Empty);
+            updated.Text = value;
+            Commit(new Edit(()=>annotations[index]=updated, ()=>annotations[index]=existing));
+        }
+    }
+
+    sealed class InlineTextBox : TextBox {
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, string text);
+        const int ReplaceSelection = 0x00C2;
+        internal Action<bool> Finish;
+        internal Font OwnedFont;
+        bool composing;
+
+        internal InlineTextBox(){
+            Multiline = true;
+            WordWrap = false;
+            AcceptsReturn = true;
+            BorderStyle = BorderStyle.None;
+        }
+
+        protected override bool ProcessCmdKey(ref Message message, Keys key){
+            var code = key & Keys.KeyCode;
+            if(!composing && code==Keys.Enter){
+                if((key & Keys.Modifiers)==Keys.None)Finish(true);
+                else SendMessage(Handle, ReplaceSelection, new IntPtr(1), Environment.NewLine);
+                return true;
+            }
+            if(!composing && key==Keys.Escape){
+                Finish(false);
+                return true;
+            }
+            return base.ProcessCmdKey(ref message, key);
+        }
+
+        protected override void WndProc(ref Message message){
+            const int startComposition = 0x010D, endComposition = 0x010E;
+            if(message.Msg==startComposition)composing = true;
+            if(message.Msg==endComposition)composing = false;
+            base.WndProc(ref message);
+        }
+
+        protected override void Dispose(bool disposing){
+            base.Dispose(disposing);
+            if(disposing && OwnedFont!=null)OwnedFont.Dispose();
         }
     }
     internal static Bitmap Render(Bitmap source,IEnumerable<Annotation> ops){
@@ -1112,23 +1288,31 @@ internal sealed class Editor : Form {
         using(result)return result.Clone(view,PixelFormat.Format32bppArgb);
     }
     void Undo(){
+        EndText();
         if(undo.Count==0 || moveStart!=null)return;
         selected=null;
         var edit=undo.Pop();edit.Revert();redo.Push(edit);
         canvas.Invalidate();
     }
     void Redo(){
+        EndText();
         if(redo.Count==0 || moveStart!=null)return;
         selected=null;
         var edit=redo.Pop();edit.Apply();undo.Push(edit);
         canvas.Invalidate();
     }
-    void Copy(){try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}}
+    void Copy(){
+        EndText();
+        try{using(var bitmap=Render(image,annotations))ClipImage.Write(bitmap);Close();}catch(Exception e){MessageBox.Show(this,e.Message,Text);}
+    }
     void Save(){
+        EndText();
         using(var dialog=new SaveFileDialog{Filter="PNG image|*.png",DefaultExt="png",FileName="Screenshot.png"})
             if(dialog.ShowDialog(this)==DialogResult.OK)try{using(var bitmap=Render(image,annotations))bitmap.Save(dialog.FileName,ImageFormat.Png);}catch(Exception e){MessageBox.Show(this,e.Message,Text);}
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
+        if(textInput!=null && textInput.Focused && key!=(Keys.Control|Keys.S))
+            return base.ProcessCmdKey(ref msg,key);
         if(key==Keys.Delete && selected!=null){DeleteSelection();return true;}
         if(key==Keys.Escape){
             if(moveStart!=null){
@@ -1158,6 +1342,7 @@ internal static class Program {
                 using(var edited=Editor.Render(source,new[]{op}))
                 using(var decoded=ClipImage.Decode(ClipImage.Encode(edited)))if(decoded.GetPixel(10,10).A==0)Environment.Exit(1);
             }
+            if(!MultilineTextSelfTest())Environment.Exit(1);
             return;
         }
         if(args.Length>0){
@@ -1181,5 +1366,23 @@ internal static class Program {
         using(var mutex=new Mutex(true,@"Local\BetterScreenshot.Windows",out first)) {
             if(first)using(var tray=new CaptureTray())Application.Run();
         }
+    }
+
+    static bool MultilineTextSelfTest(){
+        var text = new Annotation{Tool="Text", Text="Строка\r\nSecond", TextSize=26};
+        text.Points.Add(new PointF(10, 4));
+        var moved = text.Shift(new PointF(4, 6));
+        using(var source = new Bitmap(160, 100))
+        using(var font = moved.TextFont(1)){
+            RectangleF bounds;
+            using(var graphics = Graphics.FromImage(source))bounds = moved.Bounds(graphics);
+            if(bounds.Location!=new PointF(14, 10) || bounds.Height<=font.Height || font.Size!=26)return false;
+            using(var rendered = Editor.Render(source, new[]{moved})){
+                for(int y = (int)bounds.Top + font.Height; y < (int)bounds.Bottom; y++)
+                    for(int x = (int)bounds.Left; x < (int)bounds.Right; x++)
+                        if(rendered.GetPixel(x, y).A!=0)return true;
+            }
+        }
+        return false;
     }
 }
